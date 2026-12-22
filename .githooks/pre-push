@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+while read -r ref oid destination previous; do
+  [[ "$oid" =~ ^0+$ ]] && continue
+  if [[ "$(git cat-file -t "$oid")" != commit ]]; then
+    echo "Публикуйте проверенные коммиты и лёгкие теги." >&2
+    exit 1
+  fi
+  root=$(git config --local --get voxcribe.publicRoot || true)
+  if [[ -n "$root" && "$(git rev-list --max-parents=0 "$oid")" != "$root" ]]; then
+    echo "Отправка отменена. Обнаружена посторонняя история." >&2
+    exit 1
+  fi
+  python3 Tools/check-privacy.py --history --revision "$oid"
+done

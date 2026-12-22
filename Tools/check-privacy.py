@@ -1,0 +1,116 @@
+"""Offline checks for Git's index, a branch history or the packaged application.
+
+Only report rule names and file positions, never the matching value.
+"""
+import argparse
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+root = Path(__file__).resolve().parents[1]
+checks = {
+    "личный путь": rb"(?i)(?:/(?:Users|home|Volumes)/[^/\s\x00]+/|[a-z]:\\Users\\[^\\\s]+\\)",
+    "временный путь": rb"/(?:private/(?:tmp|var)|var/folders)/",
+    "закрытый ключ": rb"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----",
+    "токен": rb"\b(?:gh[pousr]_|github_pat_|hf_|sk-(?:proj-)?|glpat-|xox[baprs]-|AIza|AKIA|ASIA)[a-zA-Z0-9_-]{16,}",
+    "авторизация": rb"(?i)\b(?:bearer [\w.=-]{16,}|https?://[^\s/@:]+:[^\s/@]+@)",
+    "секрет": rb"""(?i)\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password|passwd|private[_-]?key)["']?\s*[:=]\s*["'][^"'\r\n]{6,}["']""",
+}
+rules = [(label, re.compile(pattern)) for label, pattern in checks.items()]
+private_file = re.compile(
+    r"(?i)(?:^|/)(?:\.env(?:\..*)?|id_(?:rsa|ed25519)|\.netrc|\.npmrc|\.DS_Store|"
+    r"credentials\.json|__MACOSX)(?:/|$)|"
+    r"\.(?:p8|key|pem|p12|pfx|mobileprovision|provisionprofile|log|transcript\.json|jitsi\.json|sqlite.*|"
+    r"pcm|m4a|mp3|wav|aac|flac|aiff?|caf|mp4|mov|webm|ogg|opus|mkv)$")
+# Only application icons belong in the source tree. The release has its own binaries.
+icons = {"Branding/VoXcribe.icns", "Browser/Chrome/icon16.png", "Browser/Chrome/icon32.png",
+         "Browser/Chrome/icon48.png", "Browser/Chrome/icon128.png"}
+artifact = re.compile(
+    r"(?i)(?:^|/)(?:Screenshots|Benchmarks|__pycache__|DerivedData|Preview|Assets|dist|\.build|\.swiftpm|node_modules|Models|Recordings|[^/]+\.(?:app|mlmodelc|mlpackage|dSYM))(?:/|$)|"
+    r"\.(?:mlmodel|zip|tgz|tar|gz|bz2|xz|zst|7z|rar|pkg|dmg|bak|bin|err|png|icns|jpe?g|gif|webp|heic|pdf|svg)$")
+issues = 0
+count = 0
+
+
+def examine(name, data, *, packaged=False):
+    global count, issues
+    count += 1
+    if not packaged and name not in icons and (artifact.search(name) or b"\0" in data):
+        print(f"Объект {count} — посторонний файл или двоичные данные", file=sys.stderr)
+        issues += 1
+    if private_file.search(name) or (not packaged and name.lower().endswith(".txt")):
+        print(f"Объект {count} — локальный файл", file=sys.stderr)
+        issues += 1
+    for label, rule in rules:
+        match = rule.search(data)
+        if match or rule.search(name.encode()):
+            line = data.count(b"\n", 0, match.start()) + 1 if match else 0
+            print(f"Объект {count}, строка {line} — {label}", file=sys.stderr)
+            issues += 1
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=root)
+
+
+def check_identity(identity):
+    global issues
+    if re.search(rb"(?i)@[^>]*\.local>", identity):
+        print("Локальная почта в метаданных Git", file=sys.stderr)
+        issues += 1
+
+
+def scan_git(history, revision, identity):
+    if history:
+        if git("rev-parse", "--is-shallow-repository").strip() == b"true":
+            raise SystemExit("Для проверки истории нужен полный клон.")
+        seen = set()
+        for commit in git("rev-list", revision).decode().splitlines():
+            metadata = git("cat-file", "commit", commit)
+            examine("", metadata)
+            for line in metadata.partition(b"\n\n")[0].splitlines():
+                if line.startswith((b"author ", b"committer ")):
+                    check_identity(line)
+            # A rename can introduce a forbidden filename without changing the blob.
+            for entry in git("ls-tree", "-rz", commit).split(b"\0"):
+                if not entry or entry in seen:
+                    continue
+                seen.add(entry)
+                header, name = entry.split(b"\t", 1)
+                mode, kind, oid = header.split()
+                if kind != b"blob" or mode == b"120000":
+                    raise SystemExit("Неожиданная ссылка или подмодуль в истории.")
+                examine(name.decode(), git("cat-file", "blob", oid.decode()))
+    else:
+        if identity:
+            for role in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+                check_identity(git("var", role))
+        for entry in git("ls-files", "-s", "-z").split(b"\0"):
+            if entry:
+                header, name = entry.split(b"\t", 1)
+                mode, oid, stage = header.split()
+                if mode not in (b"100644", b"100755") or stage != b"0":
+                    raise SystemExit("Неожиданный тип файла или конфликт в индексе.")
+                examine(name.decode(), git("cat-file", "blob", oid.decode()))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--archive", type=Path)
+    group.add_argument("--history", action="store_true")
+    parser.add_argument("--revision", default="HEAD")
+    parser.add_argument("--identity", action="store_true")
+    args = parser.parse_args()
+    if args.archive:
+        with zipfile.ZipFile(args.archive) as archive:
+            for member in archive.infolist():
+                if not member.is_dir():
+                    examine(member.filename, archive.read(member), packaged=True)
+    else:
+        scan_git(args.history, args.revision, args.identity)
+    if issues:
+        raise SystemExit(f"Требуют проверки {issues} совпадений.")
+    print(f"Проверено объектов по правилам конфиденциальности — {count}")

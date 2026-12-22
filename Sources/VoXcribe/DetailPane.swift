@@ -1,0 +1,256 @@
+import SwiftUI
+
+struct DetailPane: View {
+  @ObservedObject var job: Transcription
+  @ObservedObject var files: Recordings
+  let back: Bool
+
+  private var file: URL? { job.displayedURL }
+  private var clip: Clip? { files.clips.first { $0.id == file } }
+  private var isAudio: Bool { files.editing != nil }
+
+  private enum Pane { case audio, chat, text }
+
+  private func controls(_ file: URL, width: CGFloat, inline: Bool) -> some View {
+    let complete = job.media?.url == file && job.phase == .complete
+    let showChat = complete || (isAudio && clip?.done == true && job.media?.url != file)
+    return HStack(spacing: 10) {
+      if back {
+        Button {
+          job.backToList()
+        } label: {
+          Label("Записи", systemImage: "chevron.left")
+        }
+        .actionStyle().help("Вернуться к записям")
+      }
+      if !inline { Spacer(minLength: 0) }
+      Picker(
+        "Редактор",
+        selection: Binding(
+          get: { isAudio ? Pane.audio : (complete && job.chat ? .chat : .text) },
+          set: { pane in
+            guard let clip, job.applyReply() else { return }
+            if pane == .audio {
+              job.showAudio(clip)
+            } else if job.media?.url == clip.id && (complete || job.phase == .ready || job.locked) {
+              if complete { job.chat = pane == .chat }
+              job.revealJob()
+            } else {
+              job.open(clip.id, existing: clip.done, asChat: pane == .chat)
+            }
+          })
+      ) {
+        Text("Аудио").tag(Pane.audio)
+        if showChat { Text("Чат").tag(Pane.chat) }
+        Text("Текст").tag(Pane.text)
+      }.labelsHidden().pickerStyle(.segmented).frame(width: showChat ? 234 : 174)
+        .disabled(clip == nil || (job.locked && job.media?.url != file))
+      if !inline { Spacer(minLength: 0) }
+      if !isAudio && !complete {
+        Button {
+          NSWorkspace.shared.activateFileViewerSelecting([file])
+        } label: {
+          Image(systemName: "folder").frame(width: 16, height: 19)
+        }.actionStyle(icon: true).help("Показать исходник в Finder")
+          .accessibilityLabel("Показать исходник в Finder")
+      }
+    }.controlSize(.large).frame(height: 56)
+  }
+  private func title(_ file: URL, width: CGFloat) -> some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text(file.deletingPathExtension().lastPathComponent)
+        .font(.system(size: width < 550 ? 19 : 23, weight: .bold)).lineLimit(1).truncationMode(
+          .middle
+        ).help(file.path)
+      HStack(spacing: 8) {
+        if let clip {
+          Text(clip.source)
+          Text("·")
+          Text(durationText(clip.seconds)).monospacedDigit()
+          Text("·")
+          Text(clip.ext)
+        }
+        if !isAudio && job.phase == .complete {
+          ElapsedTime(time: job.processing)
+        }
+        Spacer()
+        if let editor = files.editing {
+          EditStatus(editor: editor)
+        } else if job.modified && job.resultURL != nil {
+          Text("Изменено").foregroundStyle(.orange)
+        }
+      }.font(.callout).lineLimit(1).foregroundStyle(.secondary)
+    }
+  }
+  var body: some View {
+    GeometryReader { bounds in
+      let width = bounds.size.width
+      let height = bounds.size.height
+      let margin: CGFloat = width < 550 ? 16 : min(36, width * 0.036)
+      VStack(alignment: .leading, spacing: 0) {
+        if let file {
+          let inline = !back && width >= 640
+          if inline {
+            HStack(spacing: 20) {
+              title(file, width: width)
+              controls(file, width: width, inline: true)
+            }.frame(height: 84)
+          } else {
+            controls(file, width: width, inline: false)
+            title(file, width: width).padding(.bottom, 12)
+          }
+          Divider()
+          if let editor = files.editing {
+            TrackEditor(
+              editor: editor, files: files, width: width - margin * 2,
+              height: height - (inline ? 84 : 118)
+            )
+            .id(editor.id)
+          } else {
+            TranscriptView(job: job, width: width - margin * 2).frame(maxWidth: .infinity, maxHeight: .infinity)
+          }
+        } else {
+          ContentUnavailableView(
+            "Выберите запись", systemImage: "waveform",
+            description: Text("Здесь откроются дорожки и текст.")
+          )
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+      }.disabled(files.exporting || files.deleting || files.merging || files.multi).padding(
+        .horizontal, margin
+      )
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .background(Color(nsColor: .textBackgroundColor))
+    }
+  }
+}
+
+private struct EditStatus: View {
+  @ObservedObject var editor: EditSession
+  var body: some View {
+    if !editor.history.isEmpty { Text("Изменено").foregroundStyle(.orange) }
+  }
+}
+
+struct TranscriptView: View {
+  @ObservedObject var job: Transcription
+  let width: CGFloat
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      if job.media == nil {
+        ProcessingProgress(title: "Читаем файл…", time: job.processing).frame(
+          maxWidth: .infinity, maxHeight: .infinity)
+      }
+      transcript
+    }
+  }
+
+  @ViewBuilder private var transcript: some View {
+    if let media = job.media {
+      if job.phase == .complete {
+        let clock = job.files.playhead
+        TranscriptControls(files: job.files, clock: clock, focus: clock.focus, media: media).id(media.url)
+        Divider()
+        TranscriptActions(job: job, media: media, width: width)
+        if let doc = job.document {
+          ZStack(alignment: .bottom) {
+            if job.chat {
+              TranscriptChat(doc: doc, media: media, job: job, focus: clock.focus)
+            } else {
+              TranscriptEditor(job: job, focus: clock.focus, doc: doc, url: media.url)
+                .id(job.review)
+                .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 15))
+                .help("⌥ + щелчок — слушать с этой фразы")
+            }
+            if job.reply == nil { FollowButton(focus: clock.focus) }
+          }.id(media.url).padding(.bottom, 12)
+        } else {
+          ProgressView("Подготовка текста…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+      } else if let request = job.requests.first(where: { $0.url == media.url }) {
+        let active = job.backgroundFile == media.url && job.autoClock != nil
+        Spacer()
+        VStack(spacing: 16) {
+          ProcessingProgress(
+            title: active ? "Распознаём запись" : "В очереди", time: active ? job.autoClock : nil)
+          Text(request.model.title).foregroundStyle(.secondary)
+          if active {
+            if job.autoProgress >= 0 { ProgressView(value: min(1, job.autoProgress)) }
+            Button("Отменить") { job.cancelBackground() }.actionStyle()
+          }
+        }.frame(maxWidth: .infinity).padding(20).controlSurface()
+        Spacer()
+      } else if job.phase == .running {
+        Spacer(minLength: 0)
+        VStack(spacing: 16) {
+          Image(systemName: "waveform").font(.system(size: 38)).foregroundStyle(.teal).symbolEffect(
+            .variableColor.iterative)
+          Text(job.progress < 0 ? "Подготовка Core ML" : "Распознаём речь").font(.title3.bold())
+          ElapsedTime(time: job.processing).font(.title2.weight(.medium))
+          if job.progress >= 0 {
+            HStack {
+              ProgressView(value: min(1, job.progress))
+              Text("\(Int(job.progress*100))%").monospacedDigit()
+            }
+          } else {
+            ProgressView().controlSize(.small)
+          }
+          ProcessingEstimate(job: job)
+          Text(job.selectedModel.title + " · На этом Mac")
+            .foregroundStyle(.secondary)
+          Button("Отменить") { job.cancel() }.actionStyle().controlSize(.large)
+        }.frame(maxWidth: .infinity).padding(20).controlSurface()
+        Spacer()
+      } else {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 14) {
+            if job.files.current?.done == true {
+              Button {
+                job.open(media.url, existing: true)
+              } label: {
+                Label("К расшифровке", systemImage: "chevron.left")
+              }.actionStyle().help("Открыть сохранённую расшифровку без повторного распознавания")
+            }
+            Text("Модель и язык").font(.headline)
+            VStack(alignment: .leading, spacing: 12) {
+              ModelPicker(job: job)
+              if job.engine == "giga" { Text("Русский язык").foregroundStyle(.secondary) }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(16).controlSurface()
+            Text("Дорожки").font(.headline)
+            VStack(alignment: .leading, spacing: 12) {
+              ForEach(media.tracks) { track in
+                Toggle(
+                  media.label(for: track),
+                  isOn: Binding(
+                    get: { job.ids.contains(track.id) },
+                    set: { on in
+                      if on { job.ids.insert(track.id) } else { job.ids.remove(track.id) }
+                    })
+                ).toggleStyle(.checkbox)
+              }
+            }.padding(16).frame(maxWidth: .infinity, alignment: .leading).controlSurface()
+            Label("Новые TXT и JSON сохранятся рядом с записью", systemImage: "doc.plaintext").font(
+              .callout
+            ).foregroundStyle(.secondary)
+          }.padding(2).padding(.vertical, 16)
+        }
+        Divider()
+        HStack {
+          if job.hasBackgroundWork {
+            Label("Идёт обработка записи", systemImage: "clock").foregroundStyle(.secondary)
+          } else if !job.canTranscribe {
+            Button("Выбрать модели…") { job.reopenSetup() }.actionStyle()
+          } else if job.ids.isEmpty {
+            Text("Выберите дорожку").foregroundStyle(.secondary)
+          } else {
+            Label("На этом Mac", systemImage: "lock").foregroundStyle(.secondary)
+          }
+          Spacer()
+          Button("Транскрибировать") { job.transcribe() }.actionStyle(.accentColor).disabled(
+            job.ids.isEmpty || job.hasBackgroundWork
+              || !job.canTranscribe)
+        }.controlSize(.large).frame(height: 64)
+      }
+    }
+  }
+}

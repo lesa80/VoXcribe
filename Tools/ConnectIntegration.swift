@@ -1,0 +1,418 @@
+import AppKit
+import AVFoundation
+import Foundation
+import SwiftUI
+
+// Compile with Tools/test-bridge.sh only. Private profile, synthetic tracks, no device input.
+@main struct Integration {
+  @MainActor static func main() throws {
+    _ = NSApplication.shared
+    let folder = URL(fileURLWithPath: CommandLine.arguments[1])
+    for address in ["*", "*.test", "http://insecure.test", "meet.test/room", "x@test", "meet.test?x"] {
+      precondition((try? JitsiSite(host: address).validated()) == nil)
+    }
+    precondition((try? JitsiSite(name: "../file", host: "meet.test").validated()) == nil)
+    try ConnectInstaller.install(site: JitsiSite(host: "https://MEET.example.test/"))
+    precondition(ConnectInstaller.site.key == "meet.example.test|meet.example.test")
+    try ConnectInstaller.install(site: JitsiSite(host: "portal.example.test", embeddedHost: "video.example.test"))
+    precondition(ConnectInstaller.site.key == "portal.example.test|video.example.test")
+    print("PASS direct and embedded site settings")
+    guard ConnectInstaller.prepared else { exit(6) }
+    // A participant's identity and waveform must fit side by side before switching layouts.
+    let row = LiveTrackRow(
+      name: "Тестовый участник", subtitle: "Микрофон выключен", icon: "mic.slash.fill",
+      color: .blue, bars: Waveform().bars
+    ) { Text("—").frame(width: 88) }
+    func rowHeight(_ width: CGFloat) -> Int {
+      let image = ImageRenderer(content: row.frame(width: width)).cgImage
+      return image?.height ?? 0
+    }
+    let compact = rowHeight(390)
+    let wide = rowHeight(880)
+    precondition(wide > 0 && compact > wide && rowHeight(559) == compact && rowHeight(560) == wide)
+    print("PASS adaptive track row", compact, wide)
+    let suite = "VoXcribeTest.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let a = Device(id: 1, uid: "A", name: "Встроенный", isDefault: true)
+    let b = Device(id: 2, uid: "B", name: "Наушники")
+    let moved = Device(id: 3, uid: "A", name: a.name)
+    let current = Device(id: 4, uid: "B", name: b.name, isDefault: true)
+    func route(_ source: AudioRoute.Source, _ devices: [Device]) -> AudioRoute {
+      AudioRoute(source, devices: devices, defaults: defaults)
+    }
+    precondition(route(.microphone, [b, a]).title == "Система (Встроенный)")
+    precondition(route(.microphone, [moved, current]).selected == current)
+    precondition(route(.output, [b]).selected == nil)
+    AudioRoute.save(a, for: .microphone, defaults: defaults)
+    precondition(route(.microphone, [current]).selected == nil)
+    precondition(route(.microphone, [current, moved]).selected == moved)
+    AudioRoute.save(b, for: .output, defaults: defaults)
+    precondition(route(.meetingOutput, [a, b]).selected == b)
+    AudioRoute.save(nil, for: .meetingOutput, defaults: defaults)
+    precondition(route(.meetingOutput, [a, b]).selected == a)
+    precondition(route(.output, [a, b]).selected == b)
+    AudioRoute.save(a, for: .meetingOutput, defaults: defaults)
+    AudioRoute.save(nil, for: .output, defaults: defaults)
+    precondition(route(.output, [moved, current]).selected == current)
+    precondition(route(.meetingOutput, [moved, current]).selected == moved)
+    print("PASS default changes, unavailable devices, restored UIDs and independent meeting output")
+    let clips = (0..<500).map { n in
+      Clip(id: folder.appendingPathComponent("\(n).m4a"), date: Date(timeIntervalSince1970: 1700000000-Double(n/5)*86400))
+    }
+    let then = ProcessInfo.processInfo.systemUptime
+    let grouped = RecordingSections(clips)
+    let elapsed = ProcessInfo.processInfo.systemUptime - then
+    precondition(grouped.days.flatMap { grouped.items[$0] ?? [] }.map(\.id) == clips.map(\.id))
+    print("PASS grouping 500 clips in ms",elapsed*1000)
+    let dbURL = folder.appendingPathComponent("test.sqlite")
+    do {
+      let db = RecordingIndex(dbURL)!
+      precondition(db.change(add:["A","B","A"],replace:true))
+      db.update("B",.init(size:99,modified:Date(),date:Date(),seconds:3,source:"Test"))
+    }
+    let db = RecordingIndex(dbURL)!
+    precondition(db.load()?.first?.1?.size == 99)
+    precondition(db.load()?.map { $0.0 } == ["B","A"])
+    precondition(db.change(remove:["B"]) && db.load()?.count == 1)
+    do {
+      let recorder = try Recorder(destination: folder)
+      try recorder.setMeeting(names: [2: "Test"], mix: false, int16: true)
+      recorder.resume()
+      let audio = MeetingAudio()
+      audio.route(.init(site: "meet.test", legacy: false, room: "room", token: "current",
+        started: ProcessInfo.processInfo.systemUptime - 1, recorder: recorder, slots: ["guest": 2]))
+      func packet(_ seq: Int, token: String = "current", age: Double = 0) -> BrowserEvent {
+        BrowserEvent(type: "pcm", n: seq, site: "meet.test", meeting: "room", token: token,
+          id: "guest", seq: seq, time: (Date().timeIntervalSince1970 - age) * 1000,
+          pcm: Data(count: 4096).base64EncodedString())
+      }
+      audio.consume([packet(0), packet(1, token: "old"), packet(2), packet(3, age: 5)])
+      audio.route(nil)
+      audio.consume([packet(4)])
+      let (meters, problem, batch) = audio.snapshot()
+      let meter = meters["guest"]!
+      precondition(problem == nil && batch == 4 && meter.packets == 2 && meter.late == 1 && meter.gaps == 1)
+      try recorder.close()
+      let export = AudioExportJob(folder: recorder.folder, destination: .automatic(Date(), directory: folder, prefix: "Test"))!
+      AudioExportJob.store([export, export])
+      precondition(AudioExportJob.restore().map(\.id) == [export.id])
+      AudioExportJob.store([])
+      try FileManager.default.removeItem(at: recorder.folder)
+      print("PASS meeting batch, stale token, late packet, gap, export queue persistence")
+    }
+    let session = Session()
+    try session.recordingFolder.select(folder)
+    session.conference.editSite(true)
+    session.conference.draft.name = "Команда"
+    session.conference.install()
+    precondition(ConnectInstaller.site.title == "Команда")
+    let files = session.recordings
+    let job = session.transcription
+    precondition(!session.hasActiveRecording && files.clips.isEmpty)
+    // Exercise the two regular inputs without creating a Recorder or touching devices.
+    precondition(session.recordingCommand == .start && !session.allows(.stop))
+    session.perform(.stop)
+    precondition(session.phase == .idle)
+    session.phase = .recording
+    precondition(session.hasActiveRecording)
+    precondition(session.recordingCommand == .pause && session.allows(.stop))
+    job.showLive()
+    precondition(files.showingLive && files.current == nil)
+    job.revealSelected()
+    precondition(files.showingLive)
+    let host = NSHostingView(rootView: Widget(state: session))
+    func layout(_ width: CGFloat, _ height: CGFloat) {
+      host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+      host.layoutSubtreeIfNeeded()
+    }
+    session.sources = [false, true]
+    let signal = session.meters
+    signal.updateSystemAudio(rms: 0, enabledAt: 10, now: 14.99)
+    precondition(!signal.waitingForSystemAudio)
+    signal.updateSystemAudio(rms: 0, enabledAt: 10, now: 15)
+    precondition(signal.waitingForSystemAudio)
+    layout(1440, 780)
+    signal.updateSystemAudio(rms: 0.00001, enabledAt: 10, now: 16)
+    precondition(!signal.waitingForSystemAudio)
+    signal.updateSystemAudio(rms: 0, enabledAt: 10, now: 20.99)
+    precondition(!signal.waitingForSystemAudio)
+    signal.updateSystemAudio(rms: 0, enabledAt: 10, now: 21)
+    precondition(signal.waitingForSystemAudio)
+    session.perform(.pause)
+    precondition(!signal.waitingForSystemAudio && session.sources[1])
+    print("PASS system audio warning, quiet signal return and pause")
+    precondition(session.phase == .paused && session.hasActiveRecording)
+    precondition(session.recordingCommand == .resume && session.allows(.stop))
+    session.perform(.pause)
+    precondition(session.phase == .paused)
+    print("PASS tray actions, paused stop and stale commands")
+    layout(942, 630)
+    job.backToList()
+    precondition(!files.showingLive && session.hasActiveRecording)
+    layout(960, 800)
+    job.showLive()
+    session.reset()
+    precondition(!session.hasActiveRecording && !files.showingLive)
+    let saved = folder.appendingPathComponent("previous.m4a")
+    files.add(saved)
+    let transcript = folder.appendingPathComponent("previous.txt")
+    try Data("test".utf8).write(to: transcript)
+    files.noteText(transcript, for: saved)
+    job.revealSelected()
+    precondition(job.phase == .preparing && session.mayPreviewTracks)
+    job.showLive()
+    precondition(job.phase == .idle && files.showingLive)
+    files.select(files.clips[0])
+    precondition(!files.showingLive && files.current?.id == saved)
+    job.showLive()
+    files.chooseMany()
+    job.showLive()
+    precondition(!files.showingLive && files.chosen.isEmpty)
+    let window = WorkspaceWindow(contentRect: NSRect(x: 0, y: 0, width: 944, height: 578),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    window.session = session
+    window.configureWindowShadows()
+    let panel = NSPanel(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+    panel.hasShadow = true
+    for keyWindow in [window, panel, window] {
+      NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: keyWindow)
+      precondition(window.hasShadow)
+    }
+    precondition(!panel.hasShadow)
+    print("PASS main shadow survives panel focus changes")
+    session.showingSettings = true
+    let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1,
+      windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+      charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+    window.sendEvent(esc)
+    precondition(!session.showingSettings && files.multi)
+    window.sendEvent(esc)
+    precondition(!files.multi && files.current?.id == saved)
+    print("PASS Esc closes settings before exiting multi-selection")
+    files.forget([saved])
+    print("PASS live row, pause, layouts, selection and bulk actions")
+    session.transcription.autoTranscribe = false
+    session.conference.options = ConnectOptions(
+      available: true, automatic: false,
+      launch: false, monitor: true, own: true, backup: false, mix: true, grace: 30)
+    let wrong = session.conference.receive(Data(#"{"type":"room","n":0,"site":"stale.test|stale.test","meeting":"A151AD5F-E5BE-49CC-BA19-5F943543DB60","people":[]}"#.utf8))
+    precondition(String(decoding: wrong, as: UTF8.self).contains("offline") && !session.conference.connected)
+    let conference = session.conference
+    let meetingID = UUID().uuidString
+    func send(_ type: String, id: String? = nil) throws -> [String:Any] {
+      let event: [String:Any] = ["type":type, "n":1, "version":"1.4.0", "site":conference.site.key,
+        "meeting":id ?? meetingID, "people":[]]
+      let response = conference.receive(try JSONSerialization.data(withJSONObject:event))
+      return try JSONSerialization.jsonObject(with:response) as! [String:Any]
+    }
+    precondition(Conference.safeTitle(".. /План: звонок\\команда") == "План звонок команда")
+    precondition(Conference.safeTitle("https://example.test/room?auth=123") == "")
+    precondition(Conference.safeTitle(String(repeating: "а", count: 300)).utf8.count <= 128)
+    let status = try send("status")
+    precondition(conference.online && status["canStart"] as? Bool == false)
+    session.sources = [true, false]
+    precondition(session.allows(.start) && !conference.canStart)
+    let ready = try send("room")
+    precondition(ready["canStart"] as? Bool == true && conference.recordingTitle == "Команда")
+    precondition(!session.allows(.start) && !session.automatic && !session.capturing)
+    session.toggleAuto(true)
+    session.primaryAction()
+    _ = try send("start", id: UUID().uuidString)
+    precondition(!session.capturing && !session.busy && conference.canStart)
+    layout(396, 480)
+    layout(354, 545)
+    layout(842, 760)
+    layout(1440, 820)
+    _ = try send("end")
+    precondition(session.allows(.start) && !conference.canStart)
+    conference.options.available = false
+    _ = try send("room")
+    precondition(!conference.connected && session.allows(.start))
+    conference.options.available = true
+    if job.autoReady {
+      session.appFilter.restricted = false
+      session.sources = [false, true]
+      session.toggleAuto(true)
+      RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+      precondition(session.automatic && session.waiting)
+      _ = try send("room")
+      precondition(session.speechSuspended && !session.automatic && conference.canStart)
+      _ = try send("end")
+      RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+      precondition(!session.speechSuspended && session.automatic && session.waiting)
+      session.toggleAuto(false)
+      precondition(session.phase == .idle)
+      print("PASS speech waiting suspended and restored after leaving Jitsi")
+    }
+    session.sources = [true, false]
+    conference.video = VideoOptions(sources: [.tab, .screen, .cameras, .mine, .speaker], quality: 720, fps: 5)
+    precondition(VideoOptions.restored().sources == conference.video.sources)
+    conference.setAuto(true)
+    print("PASS status, manual room, stale command, general lock, leave, disabled integration")
+    var seen = false
+    var stopped = false
+    var restarted = false
+    var disabled = false
+    var manual = false
+    let initialWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+    var sawSignal = false
+    let end = Date().addingTimeInterval(50)
+    Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { _ in
+      Task { @MainActor in
+        if Date() > end {
+          print("Timeout", session.conference.status, session.problem ?? "")
+          exit(1)
+        }
+        if session.meetingRecording {
+          if !seen {
+            precondition(conference.people.count == 1 && conference.people.first?.local == true)
+            let active = session.recorder
+            conference.setAuto(false)
+            precondition(!session.autoEnabled && session.meetingRecording && session.recorder === active)
+            layout(396, 480)
+            conference.setAuto(true)
+            precondition(session.autoEnabled && session.meetingRecording && session.recorder === active)
+            print("PASS auto start before a guest joins, same meeting file after toggling auto")
+            precondition(files.showingLive && session.hasActiveRecording && files.clips.isEmpty)
+            job.backToList()
+            precondition(!files.showingLive)
+            session.conference.showStreams()
+            precondition(files.showingLive)
+            layout(1440, 820)
+            precondition(
+              !NSApp.windows.contains {
+                !initialWindows.contains(ObjectIdentifier($0)) && $0.isVisible
+              })
+            seen = true
+          }
+          if session.conference.meters.values.filter({ $0.wave.bars.contains(where: { $0 > 0 }) })
+            .count == 3
+          {
+            sawSignal = true
+          }
+          if !stopped && sawSignal && session.elapsed >= 1.6 {
+            stopped = true
+            session.perform(.stop)
+            precondition(!session.allows(.start) && !session.allows(.stop))
+            precondition(session.autoEnabled && !session.meetingRecording)
+            precondition(session.pendingAutoStop == .meeting && !session.canRecord)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
+              precondition(!session.meetingRecording && session.pendingAutoStop == .meeting)
+              session.resolveAutoStop(disable: false)
+              precondition(session.autoEnabled && session.pendingAutoStop == nil)
+            }
+          } else if stopped && !files.clips.isEmpty && session.elapsed >= 1.7 && !disabled {
+            restarted = true
+            precondition(session.autoEnabled && session.conference.connected)
+            disabled = true
+            _ = session.conference.receive(
+              Data(#"{"type":"stop","n":10,"version":"1.1.0","site":"portal.example.test|video.example.test"}"#.utf8))
+            precondition(session.pendingAutoStop == .meeting && !session.meetingRecording)
+            session.resolveAutoStop(disable: true)
+            precondition(!session.autoEnabled && session.pendingAutoStop == nil)
+            try! Data().write(to: folder.appendingPathComponent("manual-ready"))
+          } else if disabled {
+            precondition(!session.autoEnabled)
+            manual = true
+          }
+        }
+        if manual && session.phase == .idle && session.exports.isEmpty && !session.conference.connected {
+          precondition(
+            sawSignal && restarted && !session.autoEnabled && !session.hasActiveRecording && !files.showingLive
+            && files.clips.count == 3 && files.clips.allSatisfy {
+              $0.name.range(of: #"^\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2} План отдела"#,
+                options: .regularExpression) != nil
+            } && session.allows(.start)
+          )
+          print("PASS manual stop, wait for decision, restart, browser stop, switch off, popup start, three files")
+          guard let url = session.recordings.current?.id, url.path.hasPrefix(folder.path) else {
+            print(session.problem ?? "No meeting file")
+            exit(2)
+          }
+          do {
+            for clip in files.clips {
+              let json = Export.journalURL(for: clip.id)
+              let data = try Data(contentsOf: json)
+              let text = String(decoding: data, as: UTF8.self)
+              let doc = try JSONSerialization.jsonObject(with: data) as! [String:Any]
+              let tracks = doc["participantTracks"] as! [String:String]
+              precondition(tracks.count == 3 && tracks["r-Anna"]?.contains("Anna") == true)
+              precondition(text.contains("План / отдела") && text.contains("Тест") && text.contains("moderator"))
+              precondition(!text.contains("must-not-export") && files.transcript(clip.id) == nil)
+              precondition((doc["events"] as? [Any])?.isEmpty == false)
+            }
+            let urls = try FileManager.default.contentsOfDirectory(at: url.deletingLastPathComponent(),
+              includingPropertiesForKeys: nil).filter { $0.lastPathComponent.hasSuffix(".jitsi.mp4") }
+            print("Video outputs", urls.count)
+            let latest = files.clips.map(\.id).sorted { $0.path < $1.path }.last!
+            let journal = try Data(contentsOf: Export.journalURL(for: latest))
+            let doc = try JSONSerialization.jsonObject(with: journal) as! [String:Any]
+            let clips = try JSONDecoder().decode([VideoClip].self, from: JSONSerialization.data(
+              withJSONObject: doc["videoClips"] ?? []))
+            let sources = Set(clips.map(\.source))
+            guard sources == [.speaker, .mine, .screen, .cameras],
+              Set(clips.filter { $0.source == .cameras }.compactMap(\.participant)) == ["r-Anna", "r-Ivan"]
+            else { print("Missing streams", sources); exit(8) }
+            for item in clips {
+              let file = Export.videoURL(for: latest, suffix: item.suffix)
+              let asset = AVURLAsset(url: file)
+              let streams = try await asset.loadTracks(withMediaType: .video)
+              guard let track = streams.first, item.audioSeconds >= 0 else { exit(9) }
+              let size = try await track.load(.naturalSize)
+              if item.source == .screen { precondition(size.width == 1280 && size.height == 720) }
+              else { precondition(size.width == 320 && size.height == 180) }
+              let reader = AVAssetImageGenerator(asset: asset)
+              _ = try await reader.image(at: .zero)
+              let duration = try await asset.load(.duration)
+              if item.source == .speaker && duration.seconds > 2 {
+                func color(_ image: CGImage) -> [UInt8] {
+                  var rgba = [UInt8](repeating: 0, count: 4)
+                  rgba.withUnsafeMutableBytes { bytes in
+                    let context = CGContext(data: bytes.baseAddress, width: 1, height: 1,
+                      bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                    context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                  }
+                  return rgba
+                }
+                reader.requestedTimeToleranceBefore = CMTime(seconds: 0.3, preferredTimescale: 600)
+                reader.requestedTimeToleranceAfter = reader.requestedTimeToleranceBefore
+                let first = color(try await reader.image(at: .zero).image)
+                let final = color(try await reader.image(at: CMTime(seconds: 1.9, preferredTimescale: 600)).image)
+                precondition(first[0] > first[2] && final[2] > final[0])
+                print("PASS active speaker change in decoded video")
+              }
+            }
+            print("PASS MP4 decode, speaker, local/remote cameras, bounded presentation and journal offsets")
+            print("PASS per-file Jitsi metadata, track labels, role and excluded credentials")
+            let media = try await Media(url)
+            let labels = media.tracks.map { media.label(for: $0) }
+            print(labels, media.duration)
+            guard labels == ["Микс Jitsi", "Вы", "Anna", "Ivan"], media.defaultIDs == [1, 2, 3]
+            else { exit(3) }
+            for (index, hz) in [(1, 220), (2, 440), (3, 880)] {
+              let reader = try PCMReader(media, media.tracks[index], sampleRate: 48000)
+              var n = 0
+              var hits = 0
+              while let chunk = try await reader.packet() {
+                for x in chunk { if abs(x) > 0.01 { hits += 1 } }
+                n += chunk.count
+              }
+              guard hits > 20000 else {
+                print("No signal", hz, hits, n)
+                exit(4)
+              }
+            }
+            print("PASS Chrome → Native Messaging → Swift → M4A")
+            exit(0)
+          } catch {
+            print(error)
+            exit(5)
+          }
+        }
+      }
+    }
+    RunLoop.main.run()
+  }
+}

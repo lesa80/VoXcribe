@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>CFBundleExecutable</key><string>VoXcribe</string>
+<key>CFBundleIdentifier</key><string>app.voxcribe.macos</string>
+<key>CFBundleName</key><string>VoXcribe</string>
+<key>CFBundleDisplayName</key><string>VoXcribe</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>40</string>
+<key>CFBundleShortVersionString</key><string>0.14.2</string>
+<key>CFBundleIconFile</key><string>VoXcribe.icns</string>
+<key>CFBundleDevelopmentRegion</key><string>ru</string>
+<key>LSMinimumSystemVersion</key><string>14.2</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>Записывать голос с выбранного микрофона на отдельную дорожку.</string>
+<key>NSAudioCaptureUsageDescription</key><string>Записывать системный звук на отдельную дорожку для локальной расшифровки.</string>
+</dict>
+</plist>

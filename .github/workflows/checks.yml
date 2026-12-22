@@ -1,0 +1,40 @@
+name: VoXcribe
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Проверка файлов, истории и документации
+        run: |
+          python3 Tools/check-repository.py
+          python3 Tools/check-privacy.py --history
+          bash Tools/test-privacy.sh
+      - name: Проверка скриптов
+        run: |
+          for script in build.sh Tools/*.sh .githooks/*; do bash -n "$script"; done
+      - name: Сборка и проверка приложения для macOS
+        run: |
+          bash build.sh
+          bash Tools/test-package.sh
+          bash Tools/test.sh --synthetic
+          bash Tools/test-models.sh
+          bash Tools/test-performance.sh
+      - name: Проверка расширения и передачи дорожек в приложение
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright-core@1.58.2
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          "$NODE_PATH/.bin/playwright-core" install chromium
+          node Tools/test-connect.cjs
+          bash Tools/test-bridge.sh

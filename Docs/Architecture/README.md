@@ -1,0 +1,28 @@
+# Архитектура VoXcribe
+
+[Руководство](../Guide.md) · [Сборка и тесты](../Development.md) · [Формат данных](TRANSCRIPT.md)
+
+Приложение использует SwiftUI для интерфейса и AppKit для окна, меню и значка в строке состояния. [Entry.swift](../../Sources/VoXcribe/Entry.swift) запускает графическое приложение или дочерний процесс распознавания. Раскладка панелей определяется [размером окна](../../Sources/VoXcribe/WorkspaceLayout.swift).
+
+## Путь записи
+
+1. [Session](../../Sources/VoXcribe/Session.swift) координирует запись, паузы и остановку. [Recorder](../../Sources/VoXcribe/Recorder.swift) принимает микрофон и звук выхода Mac через Core Audio. Временные дорожки пишутся в PCM с частотой 48 кГц.
+2. Для автозаписи по речи [SpeechGate](../../Sources/VoXcribe/SpeechGate.swift) использует Silero VAD и GigaAM. Проверка речи выполняется независимо от обновления индикаторов окна.
+3. Для Jitsi Meet [расширение Chrome](../../Browser/README.md) передаёт звук через Native Messaging и [VoXcribeBridge](../../Browser/VoXcribeBridge.swift). [MeetingAudio](../../Sources/VoXcribe/MeetingAudio.swift) проверяет идентификаторы встречи и сессии, обрабатывает Int16 и собирает статистику. Имена поступают от клиента Jitsi. [JitsiJournal](../../Sources/VoXcribe/JitsiJournal.swift) хранит изменения комнаты и участников в течение записи. При остановке журнал сохраняется с временными дорожками до успешного экспорта пары M4A и JSON.
+4. [Очередь экспорта](../../Sources/VoXcribe/AudioExportJob.swift) хранит ссылки на временные записи. [Writer](../../Sources/VoXcribe/Writer.swift) собирает M4A, проверяет число дорожек и длительность. При успешном сохранении можно автоматически запустить транскрибацию.
+
+## Файлы и правки
+
+[Индекс SQLite](../../Sources/VoXcribe/RecordingIndex.swift) хранит пути и метаданные. [Список записей](../../Sources/VoXcribe/Recordings.swift) связывает исходники с версиями текста. При удалении [RecordingTrash](../../Sources/VoXcribe/RecordingTrash.swift) проверяет идентичность файлов. Импорт не создаёт дополнительную копию исходника.
+
+[Редактор](../../Sources/VoXcribe/TrackEditing.swift) хранит пики и интервалы правок. Для прослушивания и экспорта читает нужные части исходника. Результат монтажа сохраняется отдельно.
+
+## Распознавание
+
+[Transcription](../../Sources/VoXcribe/Transcription.swift) хранит состояние задания и очередь автоматической обработки. [Recognition](../../Sources/VoXcribe/Recognition.swift) запускает дочерний процесс с флагом `--asr-server`. [Worker](../../Sources/VoXcribe/Worker.swift) принимает по одному запросу в строке JSON, читает блоки аудио, возвращает прогресс, реплики и признак завершения. При повторном запросе с той же моделью можно использовать уже загруженный экземпляр. Через минуту простоя он выгружается.
+
+Для русского языка используется [GigaAM-v4 E2E](../../Sources/VoXcribe/GigaAM.swift), для многоязычной речи — WhisperKit. Обе ветки используют Core ML. При включённом отборе речи временные метки возвращаются на шкалу исходника. [TranscriptDocument](../../Sources/VoXcribe/TranscriptDocument.swift) сопоставляет разметку с правками для чата и редактора.
+
+## Локальное хранение
+
+В `~/Library/Application Support/VoXcribe/` находятся каталог моделей `Models/`, временные записи `Recordings/`, файлы интеграции `Connect/` и индекс записей. Удаление временных записей может сделать восстановление невозможным. Папку для готовых M4A выбирает пользователь. TXT и JSON по умолчанию создаются рядом с медиафайлом.

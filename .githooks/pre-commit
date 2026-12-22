@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+git diff --cached --check
+python3 Tools/check-repository.py --identity

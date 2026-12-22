@@ -1,0 +1,195 @@
+// Run with a local Playwright Chromium. All pages are synthetic, including both origins.
+// No connection to the meeting service or microphone. Test host is private to this profile.
+const { chromium }=require('playwright-core')
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict')
+
+const fixture=process.env.VX_FIXTURE
+const folder=fixture?path.join(fixture,'Connect/VoXcribe Connect'):path.resolve(__dirname,'../Browser/Chrome')
+const id=require('crypto').createHash('sha256').update(Buffer.from(require(folder+'/manifest.json').key,'base64')).digest('hex').slice(0,32).replace(/./g,x=>String.fromCharCode(97+parseInt(x,16)))
+assert.equal(id,'mhimmafgmladelmookcmbnjcpcbeaehk')
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'vx-profile-'))
+fs.mkdirSync(root+'/NativeMessagingHosts')
+const helper=root+'/testhost'
+fs.writeFileSync(helper,'#!'+process.execPath+'\n'+String.raw`
+const fs=require('fs')
+const log=__dirname+'/meter'
+let pending=Buffer.alloc(0)
+process.stdin.on('data',chunk=>{
+  pending=Buffer.concat([pending,chunk])
+  while(pending.length>=4 && pending.length>=4+pending.readUInt32LE()){
+    const n=pending.readUInt32LE()
+    const d=JSON.parse(pending.subarray(4,4+n));pending=pending.subarray(4+n)
+    if (d.type==='pcm'){
+      const bytes=Buffer.from(d.pcm,'base64')
+      const x=new Int16Array(bytes.buffer,bytes.byteOffset,bytes.byteLength/2)
+      let crosses=0
+      for(let i=1;i<x.length;i++) if(x[i-1]<0 && x[i]>=0) crosses++
+      fs.appendFileSync(log,JSON.stringify([d.id,Math.round(crosses*48000/x.length),d.time])+'\n')
+    } else if (d.type==='room') fs.appendFileSync(log,JSON.stringify(['roster',d.people.map(p=>p.name),d.backend])+'\n')
+    else if(d.type==='end') fs.appendFileSync(log,'["end"]\n')
+    const data=Buffer.from(JSON.stringify({n:d.n,state:'recording',own:true,token:'test',meeting:true}))
+    const header=Buffer.alloc(4)
+    header.writeUInt32LE(data.length)
+    process.stdout.write(Buffer.concat([header,data]))
+  }
+})
+`,{mode:0o700})
+const name='app.voxcribe.connect'
+fs.writeFileSync(root+'/NativeMessagingHosts/'+name+'.json',JSON.stringify({name,description:'Test',type:'stdio',path:helper,allowed_origins:['chrome-extension://'+id+'/']}))
+if(fixture)fs.copyFileSync(path.join(fixture,'NativeMessagingHosts',name+'.json'),path.join(root,'NativeMessagingHosts',name+'.json'))
+async function run(){
+  const context=await chromium.launchPersistentContext(root,{channel:'chromium',headless:true,
+    args:['--disable-extensions-except='+folder,'--load-extension='+folder,'--autoplay-policy=no-user-gesture-required','--mute-audio']})
+  try {
+    const manifest=require(folder+'/manifest.json')
+    const pageHost=new URL(manifest.host_permissions[0]).host
+    const server=new URL(manifest.content_scripts[0].matches[0]).host
+    const page=context.pages()[0]||await context.newPage()
+    page.on('pageerror',err=>console.error(err.message))
+    await context.route('**/*',route=>{
+      const url=new URL(route.request().url())
+      if(url.protocol==='chrome-extension:') return route.continue()
+      if(pageHost!==server && url.host===pageHost)return route.fulfill({contentType:'text/html',body:'<iframe allow="autoplay" src="https://'+server+'/room"></iframe>'})
+      if(url.host===server)return route.fulfill({contentType:'text/html',body:'<body>Test</body>'})
+      return route.abort()
+    })
+    let popup
+    if(fixture) {
+      popup=await context.newPage()
+      await popup.goto('chrome-extension://'+id+'/popup.html')
+      await popup.waitForFunction(()=>document.getElementById('app').classList.contains('online'))
+      assert(await popup.locator('#record').isDisabled())
+    }
+    await page.goto('https://'+pageHost+'/test')
+    const frame=page.frames().find(f=>new URL(f.url()).host===server)
+    if (!fixture) {
+      // Encode a Retina-sized synthetic tab without permission to capture any real tab.
+      const [width,height]=await frame.evaluate(async()=>{
+        const canvas=document.createElement('canvas')
+        canvas.width=4112
+        canvas.height=2400
+        const ctx=canvas.getContext('2d')
+        const [track]=canvas.captureStream(15).getVideoTracks()
+        let timer,encoder
+        try {
+          return await new Promise((resolve,reject)=>{
+            timer=setTimeout(()=>reject(Error('Missing tab key frame')),8000)
+            encoder=VoXcribeVideo(frame=>{
+              if (frame.key && frame.avcc && frame.bytes) resolve([frame.width,frame.height])
+            },()=>reject(Error('Tab encoder failed')))
+            encoder.sync([{kind:'tab',id:'tab',track}],{quality:0,fps:15})
+            ctx.fillRect(0,0,canvas.width,canvas.height)
+          })
+        } finally {
+          clearTimeout(timer)
+          encoder?.close()
+          track.stop()
+        }
+      })
+      assert(width>0 && height>0 && width<=4112 && height<=2400)
+      assert(Math.abs(width/height-4112/2400)<0.005)
+      console.log('PASS Retina tab key frame',width,height)
+    }
+    await frame.evaluate(solo=>{
+      const c=new AudioContext()
+      function person(id,f) {
+        const dest=c.createMediaStreamDestination(), osc=c.createOscillator()
+        osc.frequency.value=f;osc.connect(dest);osc.start()
+        const track=dest.stream.getAudioTracks()[0]
+        const video=[]
+        if (solo) {
+          for (const type of id==='Anna'?['camera','desktop']:['camera']) {
+            const canvas=document.createElement('canvas')
+            canvas.width=type==='desktop'?1600:320
+            canvas.height=type==='desktop'?900:180
+            const ctx=canvas.getContext('2d')
+            const videoTrack=canvas.captureStream(15).getVideoTracks()[0]
+            setInterval(()=>{
+              ctx.fillStyle=id==='Ivan'?'blue':id==='Anna'?'red':'green'
+              ctx.fillRect(0,0,canvas.width,canvas.height)
+              ctx.fillStyle='white'
+              ctx.fillText(String(performance.now()),10,40)
+            },65)
+            video.push({getType:()=>'video',getVideoType:()=>type,getTrack:()=>videoTrack,
+              isMuted:()=>false,getParticipantId:()=>id})
+          }
+        }
+        const p={muted:false,getId:()=>id,getDisplayName:()=>id,getTracks:()=>[t,...video]}
+        const t={getType:()=>'audio',getTrack:()=>track,isMuted:()=>p.muted,getParticipantId:()=>id}
+        return p
+      }
+      window.a=person('Anna',440);window.b=person('Ivan',880);window.mine=person('me',220)
+      window.dominant='Anna'
+      window.joined=true
+      window.solo=solo
+      window.APP={conference:{_room:{getRole:()=>'moderator',getName:()=>'%D0%A2%D0%B5%D1%81%D1%82',isJoined:()=>window.joined,
+        getDominantSpeaker:()=>window.dominant,getLocalTracks:()=>mine.getTracks(),getParticipants:()=>window.solo?[]:[a,b]}}}
+    },!!fixture)
+    if(fixture) {
+      await popup.waitForFunction(()=>document.getElementById('record').classList.contains('stop') &&
+        document.getElementById('info').textContent.includes('Тест'))
+      await page.waitForTimeout(400)
+      await frame.evaluate(()=>{
+        window.solo=false
+        const excluded='must-not-export'
+        APP.store={getState:()=>({'features/base/conference':{subject:'План / отдела',password:excluded,token:excluded}})}
+      })
+      await popup.waitForFunction(()=>document.getElementById('info').textContent.includes('План отдела'))
+      // Wait for the second stop. The first one briefly enables manual start too.
+      const ready=path.join(fixture,'manual-ready')
+      for (let i=0;i<150 && !fs.existsSync(ready);i++) await page.waitForTimeout(100)
+      assert(fs.existsSync(ready))
+      await popup.waitForFunction(()=>!document.getElementById('record').disabled &&
+        !document.getElementById('record').classList.contains('stop'))
+      await popup.locator('#record').click()
+      await popup.waitForFunction(()=>document.getElementById('record').classList.contains('stop'))
+      // An extension page opened by the test is not an invocation of the toolbar action.
+      // Chrome denies tabCapture, but the other selected video and audio must continue.
+      const worker=context.serviceWorkers()[0]
+      const denied=async()=>{
+        for (let i=0;i<50 && !await worker.evaluate(()=>current?.tabIssue==='access');i++) {
+          await page.waitForTimeout(50)
+        }
+        assert(await worker.evaluate(()=>current.tabIssue==='access' && !current.session && !!current.token))
+      }
+      await denied()
+      await popup.locator('#pause').click()
+      await popup.waitForFunction(()=>document.getElementById('pause').textContent==='Продолжить')
+      assert(await worker.evaluate(()=>!current.token && !current.session && !current.tabIssue))
+      await popup.locator('#pause').click()
+      await popup.waitForFunction(()=>document.getElementById('pause').textContent==='Пауза')
+      await denied()
+      console.log('PASS tab capture attempted at start and resume, no access without user action')
+      await page.waitForTimeout(1000)
+      await frame.evaluate(()=>{window.dominant='Ivan'})
+      await page.waitForTimeout(1300)
+      assert((await popup.locator('#tabStatus').textContent()).includes('значок'))
+    } else await page.waitForTimeout(3400)
+    await frame.evaluate(()=>{a.muted=true})
+    await page.waitForTimeout(850)
+    if(fixture){
+      await page.close()
+      await popup.waitForTimeout(1400)
+      return
+    }
+    const before=fs.existsSync(root+'/meter')?fs.readFileSync(root+'/meter','utf8').length:0
+    await page.waitForTimeout(1350)
+    await frame.evaluate(()=>{window.joined=false})
+    await page.waitForTimeout(900)
+    const all=fs.readFileSync(root+'/meter','utf8')
+    const read=s=>s.trim().split('\n').filter(Boolean).map(x=>JSON.parse(x))
+    const rows=read(all)
+    console.log(rows.filter(x=>x[0]==='roster').at(-1))
+    for(const [key,hz] of [['self',220],['r-Anna',440],['r-Ivan',880]]){
+      const packets=rows.filter(x=>x[0]===key&&Math.abs(x[1]-hz)<30)
+      assert.ok(packets.length>=12,key+' '+packets.length)
+      console.log(key,packets.length,'packets at',hz,'Hz')
+    }
+    const after=read(all.slice(before))
+    assert(!after.some(x=>x[0]==='r-Anna'))
+    assert(after.some(x=>x[0]==='r-Ivan'))
+    assert(after.some(x=>x[0]==='end'))
+    console.log('PASS mute, independent tracks and leave')
+  }finally{await context.close()}
+}
+run().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>fs.rmSync(root,{recursive:true,force:true}))

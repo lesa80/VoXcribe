@@ -1,0 +1,729 @@
+import AVFoundation
+import CoreAudio
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum Phase { case idle, preparing, recording, paused, saving, ready, running, complete }
+
+@Observable final class RecordingMeters {
+  var waveforms = SourceWaveforms()
+  private(set) var waitingForSystemAudio = false
+  @ObservationIgnored private var lastSystemSignal: Double = 0
+
+  func updateSystemAudio(rms: Float, enabledAt: Double, now: Double) {
+    // An idle output may deliver zeroes or no buffers at all. Keep the tap open in both cases.
+    if rms > 0 { lastSystemSignal = now }
+    waitingForSystemAudio = now - max(enabledAt, lastSystemSignal) >= 5
+  }
+
+  func clearSystemWarning() {
+    waitingForSystemAudio = false
+    lastSystemSignal = 0
+  }
+}
+
+@MainActor final class Session: ObservableObject {
+  let conference = Conference()
+  var meetingRecording: Bool { conference.recording }
+  var recorder: Recorder? { session }
+  enum AutoStop { case speech, meeting }
+  @Published private(set) var pendingAutoStop: AutoStop?
+  // A manually started file keeps its original sources until the user stops it.
+  var meetingContext: Bool { meetingRecording || (conference.room != nil && phase == .idle) }
+  @Published private(set) var speechSuspended = false
+  var canRecord: Bool {
+    guard pendingAutoStop == nil else { return false }
+    if meetingRecording { return true }
+    return (conference.room == nil || (phase == .paused && !automatic)) && sources.contains(true)
+  }
+  @Published var showingSettings = false
+  @Published var hideLibrary = false
+  @Published var dropping = false
+  private(set) var processing: ProcessingTime?
+  private(set) var autoProcessing: ProcessingTime?
+  @Published var phase = Phase.idle {
+    didSet {
+      processing = busy ? ProcessingTime() : nil
+      if phase != .recording { meters.clearSystemWarning() }
+      if (phase == .saving || phase == .idle) && recordings.showingLive {
+        transcription.backToList()
+      }
+    }
+  }
+  @Published var elapsed = 0.0
+  let meters = RecordingMeters()
+  @Published var sources = [true, true]
+  @Published private(set) var routes = [AudioRoute]()
+  private var deviceMonitor: DeviceMonitor?
+  private var deviceRefresh: Task<Void, Never>?
+  @Published var problem: String?
+  @Published var recovery: URL?
+  @Published var asking = false
+  var showRecordings: (() -> Void)?
+  let transcription: Transcription
+  var changeIcon: (() -> Void)?
+  let recordingFolder = RecordingFolder()
+  let appFilter = AppFilter()
+  let recordings: Recordings
+  // Segmented files keep their own clock, source filter and save path even in manual mode.
+  @Published private var segmented = false
+  @Published private(set) var manualContinuation = false
+  var automatic: Bool { segmented && !manualContinuation }
+  @Published private(set) var waiting = false {
+    didSet { if waiting && recordings.showingLive { transcription.backToList() } }
+  }
+  var hasActiveRecording: Bool {
+    !waiting && (capturing || (phase == .preparing && session != nil))
+  }
+  var liveTitle: String {
+    meetingContext ? conference.recordingTitle : automatic ? "Автозапись" : "Текущая запись"
+  }
+  var liveStatus: String {
+    if phase == .paused { return "На паузе" }
+    if meetingRecording && !conference.lost { return "Идёт запись" }
+    return status
+  }
+  var mayPreviewTracks: Bool {
+    !showingSettings && transcription.setup == nil && !recordings.search && !recordings.multi
+      && (!transcription.showing
+        || (transcription.phase == .preparing && recordings.current?.done == true
+          && transcription.displayedURL == recordings.current?.id)
+        || (transcription.phase == .complete && transcription.chat
+          && !transcription.modified && !transcription.locked))
+      && recordings.playing == nil && recordings.editing?.playing != true
+      && recordings.editing?.selection == nil && recordings.editing?.splitPlan == nil
+      && recordings.editing?.history.isEmpty != false
+  }
+  @Published private(set) var noiseDB: Int?
+  @Published private(set) var checkingSpeech = false
+  @Published private(set) var rejected = 0
+  @Published private(set) var silence = 0
+  @Published private(set) var pendingSaves = 0
+  private var saveError = false
+  private var endingAuto = false
+  private var quitWhenFinished = false
+  var timeout: Int { AutoSegments.durationSetting }
+  var autoLabel: String {
+    if waiting {
+      return checkingSpeech ? "Проверка речи" : "Ожидание речи"
+    }
+    if silence >= 2 {
+      return "До завершения " + String(max(0, timeout - silence))
+        + " с"
+    }
+    return "Идёт запись"
+  }
+  private var session: Recorder?
+  private var timer: Timer?
+  private var enabledAt = [0.0, 0.0]
+  private var quitAfterSave = false
+  @Published private(set) var exports = [AudioExportJob]() {
+    didSet { AudioExportJob.store(exports) }
+  }
+  @Published private(set) var exportPercent = 0
+  private(set) var exportClock: ProcessingTime?
+  var windowVisible: () -> Bool = { true }
+  private var interval = 0.0
+  private var nextSpaceCheck = 0.0
+  var capturing: Bool { phase == .recording || phase == .paused }
+  var busy: Bool { phase == .preparing || phase == .saving }
+  var status: String {
+    switch phase {
+    case .idle where meetingContext:
+      return conference.connected ? "В комнате · " + conference.recordingTitle : "Восстановление связи"
+    case .idle: return sources.contains(true) ? "Готово к записи" : "Включите источник звука"
+    case .preparing: return "Подготовка…"
+    case .recording where meetingRecording:
+      return conference.lost
+        ? (conference.backupLive ? "Пишется только резерв" : "Связь прервана")
+        : "Запись · " + conference.site.title
+    case .recording: return automatic ? autoLabel : "Идёт запись"
+    case .paused: return "Запись приостановлена"
+    case .saving: return "Сохраняем запись…"
+    case .ready: return "Готово к транскрибации"
+    case .running: return "Распознаём речь"
+    case .complete: return "Текст готов"
+    }
+  }
+  init() {
+    let files = Recordings()
+    recordings = files
+    transcription = Transcription(files: files)
+    deviceMonitor = DeviceMonitor { [weak self] in
+      // Core Audio may announce the device list and both defaults in separate callbacks.
+      self?.deviceRefresh?.cancel()
+      self?.deviceRefresh = Task { [weak self] in
+        do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+        self?.refresh()
+      }
+    }
+    refresh()
+    exports = AudioExportJob.restore()
+    findRecovery()
+    conference.bind(self)
+    startExport()
+  }
+  func findRecovery() {
+    guard !capturing, pendingSaves == 0 else { return }
+    recovery =
+      (try? FileManager.default.contentsOfDirectory(
+        at: Recorder.recovery, includingPropertiesForKeys: nil))?.first { dir in
+        !exports.contains(where: { $0.id == dir.lastPathComponent }) &&
+        ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).filter {
+          $0.hasSuffix(".pcm")
+        }.contains {
+          ((try? dir.appendingPathComponent($0).resourceValues(forKeys: [.fileSizeKey]).fileSize)
+            ?? 0) > 0
+        }
+      }
+  }
+  private func source(_ index: Int) -> AudioRoute.Source {
+    index == 0 ? .microphone : (meetingContext ? .meetingOutput : .output)
+  }
+  func refresh() {
+    let next = (0...1).map { AudioRoute(source($0), devices: Device.list(input: $0 == 0)) }
+    guard routes != next else { return }
+    let previous = routes
+    routes = next
+    for i in next.indices {
+      if phase == .idle && next[i].devices.isEmpty && !meetingContext { sources[i] = false }
+      guard !previous.isEmpty else { continue }
+      let old = previous[i].selected
+      let new = next[i].selected
+      // A change of label or switching between System and the same device needs no restart.
+      if old?.id != new?.id || old?.uid != new?.uid { reconnect(i) }
+    }
+  }
+  func microphone() async throws {
+    if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized {
+      let ok = await AVCaptureDevice.requestAccess(for: .audio)
+      guard ok else {
+        throw Failure(
+          "Разрешите микрофон в настройках конфиденциальности macOS или отключите его в виджете.")
+      }
+    }
+  }
+  func enable(_ i: Int) throws {
+    guard let d = routes[i].selected else {
+      throw Failure("\(routes[i].title). Подключите устройство или выберите другой источник звука.")
+    }
+    try session?.enable(i, device: d, apps: segmented && i == 1 ? appFilter.ids : nil)
+    enabledAt[i] = ProcessInfo.processInfo.systemUptime
+  }
+  func toggle(_ i: Int) {
+    if sources[i] {
+      session?.disable(i)
+      meters.waveforms.clear(i)
+      if i == 1 { meters.clearSystemWarning() }
+      sources[i] = false
+      if !sources.contains(true) && phase == .recording { pause() }
+    } else if phase == .recording {
+      asking = true
+      Task {
+        defer { asking = false }
+        do {
+          if i == 0 { try await microphone() }
+          guard phase == .recording, !meetingRecording else { return }
+          try enable(i)
+          sources[i] = true
+        } catch { problem = error.localizedDescription }
+      }
+    } else {
+      sources[i] = true
+    }
+  }
+  func changeDevice(_ index: Int, _ device: Device?) {
+    guard !meetingRecording, !(meetingContext && index == 0) else { return }
+    AudioRoute.save(device, for: source(index))
+    refresh()
+  }
+  private func reconnect(_ index: Int) {
+    if meetingContext && (index == 0 || !conference.backup) { return }
+    meters.waveforms.clear(index)
+    if index == 1 { meters.clearSystemWarning() }
+    guard phase == .recording else { return }
+    if meetingRecording {
+      guard index == 1, conference.backup else { return }
+      session?.disable(index)
+      enableBackup()
+      return
+    }
+    guard sources[index] else { return }
+    session?.disable(index)
+    do { try enable(index) } catch {
+      sources[index] = false
+      problem = error.localizedDescription
+      if !sources.contains(true) { pause() }
+    }
+  }
+  private func enableBackup() {
+    let message = "Резерв недоступен. "
+    do {
+      try enable(1)
+      conference.backupLive = true
+      if conference.warning.hasPrefix(message) { conference.warning = "" }
+    } catch {
+      conference.backupLive = false
+      conference.warn(message + error.localizedDescription)
+    }
+  }
+  func savePanel(name: String, type: UTType, folder: URL? = nil) -> URL? {
+    let p = NSSavePanel()
+    p.nameFieldStringValue = name
+    p.allowedContentTypes = [type]
+    p.directoryURL =
+      folder ?? FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first
+    p.canCreateDirectories = true
+    p.level = .modalPanel
+    NSApp.activate(ignoringOtherApps: true)
+    return p.runModal() == .OK ? p.url : nil
+  }
+  var autoEnabled: Bool { meetingContext ? conference.options.automatic : automatic }
+
+  func roomChanged() {
+    if conference.room != nil {
+      if automatic && capturing {
+        speechSuspended = phase == .recording || pendingAutoStop == .speech
+        finish()
+      }
+      refresh()
+    } else {
+      refresh()
+      restoreSpeechIfNeeded()
+    }
+    objectWillChange.send()
+  }
+
+  private func restoreSpeechIfNeeded() {
+    guard speechSuspended, conference.room == nil, phase == .idle, pendingAutoStop == nil else { return }
+    speechSuspended = false
+    if !saveError && !quitAfterSave && !quitWhenFinished { record(auto: true) }
+  }
+  enum RecordingCommand: Int {
+    case start, pause, resume, stop
+    var title: String {
+      switch self {
+      case .start: return "Начать запись"
+      case .pause: return "Пауза"
+      case .resume: return "Продолжить запись"
+      case .stop: return "Стоп"
+      }
+    }
+    var symbol: String {
+      switch self {
+      case .start: return "record.circle"
+      case .pause: return "pause.fill"
+      case .resume: return "play.fill"
+      case .stop: return "stop.fill"
+      }
+    }
+  }
+
+  var recordingCommand: RecordingCommand {
+    switch phase {
+    case .recording: return .pause
+    case .paused: return .resume
+    default: return .start
+    }
+  }
+
+  func allows(_ command: RecordingCommand) -> Bool {
+    guard !busy, !asking, pendingAutoStop == nil else { return false }
+    switch command {
+    case .start: return phase == .idle && canRecord
+    case .pause: return phase == .recording
+    case .resume: return phase == .paused && canRecord
+    case .stop: return capturing && !waiting
+    }
+  }
+
+  func perform(_ command: RecordingCommand) {
+    // The recording may have finished automatically while the menu was open.
+    guard allows(command) else { return }
+    switch command {
+    case .start, .resume: record()
+    case .pause: pause()
+    case .stop: primaryAction()
+    }
+  }
+
+  func primaryAction() {
+    guard !busy, !asking, pendingAutoStop == nil, !waiting else { return }
+    guard capturing else {
+      record()
+      return
+    }
+    guard autoEnabled else {
+      finish()
+      return
+    }
+
+    // Close the current file immediately. Neither trigger can restart while the sheet is open.
+    if automatic {
+      pause()
+      guard stopSegment() else { return }
+      pendingAutoStop = .speech
+    } else {
+      pendingAutoStop = .meeting
+      finish()
+    }
+  }
+
+  func resolveAutoStop(disable: Bool) {
+    guard let mode = pendingAutoStop else { return }
+    pendingAutoStop = nil
+    if mode == .meeting {
+      if disable { conference.setAuto(false) }
+    } else if disable {
+      speechSuspended = false
+      if automatic && capturing { finish() }
+    } else if automatic && phase == .paused && !saveError && conference.room == nil {
+      record()
+    }
+    restoreSpeechIfNeeded()
+  }
+  func toggleAuto(_ enabled: Bool) {
+    guard conference.room == nil, pendingAutoStop == nil, !busy, !asking else { return }
+    if enabled && phase == .idle {
+      record(auto: true)
+    } else if segmented && capturing && enabled != automatic, let session {
+      // The UI can be one meter tick behind the detector. Decide on the audio queue.
+      if session.setSpeechDetection(enabled) {
+        manualContinuation = !enabled
+        meters.clearSystemWarning()
+        waiting = false
+        silence = 0
+        checkingSpeech = false
+        changeIcon?()
+      } else {
+        finish()
+      }
+    }
+  }
+  private func setAutomatic(_ value: Bool) {
+    segmented = value
+    manualContinuation = false
+    transcription.autoModelsBusy = value
+    appFilter.locked = value
+    waiting = value
+    silence = 0
+    checkingSpeech = false
+    noiseDB = nil
+    if value { rejected = 0 }
+  }
+  func record(auto: Bool = false, meeting: Bool = false) {
+    guard phase == .idle || phase == .paused, meeting ? conference.canStart : canRecord else { return }
+    refresh()
+    if meeting || meetingRecording {
+      do {
+        if phase == .idle {
+          let rec = try Recorder(destination: recordingFolder.url)
+          session = rec
+          try conference.begin(rec)
+        }
+        guard let rec = session else { return }
+        rec.resume()
+        if conference.backup { enableBackup() }
+        conference.resume()
+        phase = .recording
+        changeIcon?()
+        scheduleMeter()
+      } catch {
+        if let rec = session { try? rec.close() }
+        conference.ended(preventRetry: true)
+        session = nil
+        phase = .idle
+        problem = error.localizedDescription
+      }
+      return
+    }
+    let continuing = phase == .paused
+    if !continuing {
+      if auto {
+        transcription.refreshModels()
+        guard transcription.autoReady else {
+          UserDefaults.standard.set(2, forKey: "settingsPage")
+          showingSettings = true
+          problem =
+            "Для автозаписи нужны GigaAM-v4 и Silero VAD. Загрузите обе модели и дождитесь окончания установки."
+          return
+        }
+      }
+      if auto && sources[1] && appFilter.ids?.isEmpty == true {
+        problem = "Выберите приложения в настройках автозаписи или отключите системный звук."
+        return
+      }
+      setAutomatic(auto)
+      saveError = false
+    }
+    let destination = recordingFolder.url
+    phase = .preparing
+    Task { [self] in
+      do {
+        if sources[0] { try await microphone() }
+        if automatic && conference.room != nil {
+          if continuing {
+            phase = .paused
+            finish()
+          } else {
+            setAutomatic(false)
+            reset()
+          }
+          speechSuspended = true
+          return
+        }
+        if !continuing { session = try Recorder(destination: destination, automatic: automatic) }
+        session?.resume()
+        for i in 0...1 where sources[i] { try enable(i) }
+        phase = .recording
+        changeIcon?()
+        scheduleMeter()
+      } catch {
+        session?.pause()
+        if !continuing {
+          if let rec = session {
+            try? rec.close()
+            try? FileManager.default.removeItem(at: rec.folder)
+          }
+          session = nil
+          setAutomatic(false)
+          findRecovery()
+        }
+        phase = continuing ? .paused : .idle
+        problem = error.localizedDescription
+      }
+    }
+  }
+  private func scheduleMeter() {
+    timer?.invalidate()
+    interval = !windowVisible() ? 0.5 : waiting ? 0.2 : 0.05
+    let tick = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+      Task { @MainActor in self?.meter() }
+    }
+    tick.tolerance = interval * 0.15
+    timer = tick
+    RunLoop.main.add(tick, forMode: .common)
+  }
+  private func updateClock(_ value: Double) {
+    if Int(elapsed) != Int(value) { elapsed = value }
+  }
+  func meter() {
+    guard phase == .recording, let rec = session else { return }
+    let visible = windowVisible()
+    let now = ProcessInfo.processInfo.systemUptime
+    if now >= nextSpaceCheck {
+      nextSpaceCheck = now + 15
+      do { try Export.checkSpace(Recorder.recovery, bytes: 0) }
+      catch { pause(); problem = error.localizedDescription; return }
+    }
+    if interval != (!visible ? 0.5 : waiting ? 0.2 : 0.05) { scheduleMeter() }
+    if segmented {
+      let status = rec.automaticStatus(directory: recordingFolder.url)
+      updateClock(status.duration ?? 0)
+      if noiseDB != status.noiseDB { noiseDB = status.noiseDB }
+      if checkingSpeech != status.checking { checkingSpeech = status.checking }
+      if automatic && silence != status.silence && status.duration != nil { silence = status.silence }
+      if waiting != (status.duration == nil) {
+        waiting = status.duration == nil
+        changeIcon?()
+      }
+      saveClips(status.finished)
+    } else {
+      updateClock(rec.seconds)
+    }
+    let (rms, err) = rec.levels()
+    if visible { meters.waveforms.append(meetingRecording ? [conference.selfLevel, rms[1]] : rms) }
+    if let err {
+      pause()
+      problem = err
+      return
+    }
+    if meetingRecording {
+      let stalled = "Резерв не получает звук. Проверьте выход и разрешение macOS."
+      if conference.backupLive && rec.stalled(1, since: enabledAt[1]) {
+        conference.warn(stalled)
+      } else if conference.warning == stalled {
+        conference.warning = ""
+      }
+      return
+    }
+    if sources[1] && !automatic {
+      meters.updateSystemAudio(rms: rms[1], enabledAt: enabledAt[1], now: now)
+    }
+    if sources[0] && rec.stalled(0, since: enabledAt[0]) {
+      toggle(0)
+      problem = "Микрофон не передаёт данные. Проверьте доступ и устройство."
+    }
+  }
+  func pause() {
+    if meetingRecording { conference.suspend() }
+    timer?.invalidate()
+    timer = nil
+    session?.pause()
+    if !segmented { elapsed = session?.seconds ?? elapsed }
+    phase = .paused
+    changeIcon?()
+  }
+  private func saveClips(_ clips: [AudioClip]) {
+    for clip in clips {
+      if pendingSaves == 0 { autoProcessing = ProcessingTime() }
+      pendingSaves += 1
+      Task {
+        do {
+          if let file = try await clip.save() {
+            recordings.add(file, select: false)
+            transcription.enqueueSaved(file)
+          } else {
+            rejected += 1
+          }
+        } catch {
+          saveError = true
+          if automatic && phase == .recording { pause() }
+          problem =
+            error.localizedDescription
+            + "\nИсходный звук оставлен для восстановления. Выключите автозапись и выберите «Восстановить незавершённую запись»."
+        }
+        pendingSaves -= 1
+        if pendingSaves == 0 { autoProcessing = nil }
+        finishAutoIfReady()
+      }
+    }
+  }
+  private func finishAutoIfReady() {
+    guard endingAuto && pendingSaves == 0 else { return }
+    endingAuto = false
+    setAutomatic(false)
+    reset()
+    findRecovery()
+    if quitWhenFinished && !saveError { transcription.exitAfterSaving() }
+    restoreSpeechIfNeeded()
+  }
+  func finish(quit: Bool = false) {
+    guard let rec = session else { return }
+    pause()
+    var closeFailed = false
+    do { try rec.close() } catch {
+      closeFailed = true
+      saveError = true
+      problem = error.localizedDescription
+    }
+    if meetingRecording {
+      do { try conference.saveJournal(rec) }
+      catch { problem = "Не удалось сохранить метаданные встречи. " + error.localizedDescription }
+    }
+    session = nil
+    if segmented {
+      phase = .saving
+      // The previous speech clips can finish validating while Jitsi records a new file.
+      if conference.room != nil && !quit {
+        saveClips(rec.automaticStatus(directory: recordingFolder.url).finished)
+        setAutomatic(false)
+        reset()
+        return
+      }
+      endingAuto = true
+      quitWhenFinished = quit
+      changeIcon?()
+      saveClips(rec.automaticStatus(directory: recordingFolder.url).finished)
+      finishAutoIfReady()
+      return
+    }
+    let meeting = meetingRecording
+    if meeting { conference.ended(preventRetry: quit || closeFailed) }
+    if closeFailed {
+      reset()
+      recovery = rec.folder
+      problem = (problem ?? "Ошибка записи.") + "\nИсходники сохранены для восстановления."
+      return
+    }
+    quitAfterSave = quit
+    reset()
+    if quit { phase = .saving }
+    export(
+      rec.folder,
+      .automatic(
+        rec.startedAt, directory: rec.destination,
+        prefix: meeting ? conference.recordingTitle : "Запись"))
+  }
+  func recover() {
+    guard let folder = recovery,
+      let path = savePanel(name: "Восстановленная запись.m4a", type: .mpeg4Audio)
+    else { return }
+    export(folder, .chosen(path))
+  }
+  func export(_ folder: URL, _ destination: Export.Destination) {
+    guard let job = AudioExportJob(folder: folder, destination: destination),
+      !exports.contains(where: { $0.id == job.id }) else { return }
+    if recovery?.lastPathComponent == job.id { recovery = nil }
+    exports.append(job)
+    if exports.count == 1 { startExport() }
+  }
+  private func startExport() {
+    guard let job = exports.first else {
+      exportClock = nil
+      if quitAfterSave {
+        quitAfterSave = false
+        reset()
+        transcription.exitAfterSaving()
+      }
+      return
+    }
+    exportClock = ProcessingTime()
+    exportPercent = 0
+    Task { [self] in
+      do {
+        let videoOK = await conference.finalizeVideo(in: job.folder)
+        let file = try await Export(folder: job.folder, destination: job.destination).save { [weak self] value in
+          Task { @MainActor in
+            if self?.exports.first?.id == job.id { self?.exportPercent = value }
+          }
+        }
+        let follow = phase == .idle && exports.count == 1 && !recordings.multi && !recordings.search
+          && !showingSettings && !transcription.showing && recordings.editing == nil && recordings.playing == nil
+        let videos = (try? Export.videoFiles(in: job.folder)) ?? []
+        if FileManager.default.fileExists(atPath: job.folder.appendingPathComponent(Export.journalFile).path) {
+          recordings.noteMeeting(for: file, videos: videos)
+        }
+        if !videoOK {
+          problem = "Аудиозапись сохранена. Часть видео не удалось записать. Проверьте файлы рядом с аудио."
+        }
+        recordings.add(file, select: follow)
+        transcription.enqueueSaved(file)
+        try? FileManager.default.removeItem(at: job.folder)
+        if follow && !transcription.locked {
+          showRecordings?()
+          transcription.open(file)
+        }
+      } catch {
+        if quitAfterSave { quitAfterSave = false; reset() }
+        recovery = job.folder
+        problem = error.localizedDescription + "\nИсходники сохранены. Используйте «Восстановить незавершённую запись»."
+      }
+      exports.removeFirst()
+      findRecovery()
+      startExport()
+    }
+  }
+  func reset() {
+    phase = .idle
+    elapsed = 0
+    meters.waveforms = SourceWaveforms()
+    refresh()
+    changeIcon?()
+  }
+  private func stopSegment() -> Bool {
+    guard automatic, !waiting, let session else { return false }
+    do {
+      let batch = try session.endSegment()
+      saveClips(batch)
+      elapsed = 0
+      waiting = true
+      silence = 0
+      changeIcon?()
+      return true
+    } catch {
+      problem = error.localizedDescription
+      return false
+    }
+  }
+}

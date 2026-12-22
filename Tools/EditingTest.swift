@@ -1,0 +1,97 @@
+import Foundation
+
+enum EditingTest {
+  static func run(in base: URL) async throws {
+    for (width, height, wanted) in [
+      (426, 578, WorkspaceLayout.Mode.compact), (841, 900, .compact), (842, 480, .pair),
+      (944, 578, .pair), (842, 760, .stacked), (1319, 759, .pair), (1320, 480, .triple),
+      (2054, 1235, .triple),
+    ] {
+      let size = CGSize(width: width, height: height)
+      let layout = WorkspaceLayout(size: size, compact: false)
+      guard layout.mode == wanted, WorkspaceLayout(size: size, compact: true).mode == .compact
+      else { throw Failure("Неверная компоновка окна") }
+      if layout.allowsChoice {
+        guard WorkspaceLayout(size: size, compact: false, stackWhenWide: true).mode == .stacked
+        else { throw Failure("Не сработало переключение вида") }
+      }
+    }
+    print("Компоновки и граничные размеры окна проверены")
+    let fm = FileManager.default
+    let dir = base.appendingPathComponent("Монтаж")
+    try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+    let rate = 48000
+    let mic = (0..<(3 * rate)).map { Float(sin(Double($0) * 0.079)) * 0.12 }
+    let system = (0..<(3 * rate)).map { Float(sin(Double($0) * 0.111)) * 0.21 }
+    for (index, data) in [mic, system].enumerated() {
+      try data.withUnsafeBytes { Data($0) }.write(to: dir.appendingPathComponent("\(index).pcm"))
+    }
+    let source = try await Export(
+      folder: dir, destination: .chosen(dir.appendingPathComponent("Источник.m4a"))
+    ).save()
+    let bytes = try Data(contentsOf: source)
+    let audio = try await EditAudio.load(source)
+    var timeline = EditTimeline(frames: audio.frames)
+    func power(_ values: [Float]) -> Float { values.reduce(0) { $0 + $1 * $1 } }
+    timeline.edit(0..<rate, mute: 0)
+    guard power(try await audio.samples(audio.channels[0], timeline: timeline, range: 0..<rate)) == 0,
+      power(try await audio.samples(audio.channels[1], timeline: timeline, range: 0..<rate)) > 0
+    else { throw Failure("Ошибка заглушения") }
+    timeline.edit(rate..<(rate * 2))
+    guard timeline.count == audio.frames - rate else { throw Failure("Ошибка вырезания") }
+    let copy = try await audio.save(timeline, range: 0..<timeline.count)
+    let edited = try await Media(copy)
+    guard edited.tracks.map(\.label) == ["Микс", "Микрофон", "Система"],
+      abs(edited.duration - 2) < 0.1
+    else { throw Failure("Ошибка экспорта") }
+    let orphan = dir.appendingPathComponent("Источник — часть 1.txt")
+    try Data("сохранить".utf8).write(to: orphan)
+    let split = SplitPlan(audio: audio, timeline: timeline, cursor: rate)
+    guard split.parts.map(\.range) == [0..<rate, rate..<timeline.count],
+      split.parts.map(\.url.lastPathComponent) == [
+        "Источник — часть 1 (2).m4a", "Источник — часть 2.m4a",
+      ],
+      split.parts.allSatisfy({ !fm.fileExists(atPath: $0.url.path) })
+    else { throw Failure("Ошибка предпросмотра") }
+    for part in split.parts {
+      let result = try await audio.save(timeline, range: part.range, plannedURL: part.url)
+      let media = try await Media(result)
+      guard result == part.url, media.tracks.count == edited.tracks.count,
+        abs(media.duration - 1) < 0.1
+      else { throw Failure("Ошибка разделения") }
+    }
+    guard try Data(contentsOf: orphan) == Data("сохранить".utf8) else {
+      throw Failure("Текст изменён")
+    }
+    guard try Data(contentsOf: source) == bytes else { throw Failure("Источник изменён") }
+    print("Заглушение, вырезание, копия и разделение проверены")
+    let note = dir.appendingPathComponent("Источник.txt")
+    let a = dir.appendingPathComponent("Источник (2).txt")
+    let b = dir.appendingPathComponent("Другой текст.txt")
+    let journal = Export.journalURL(for: source)
+    let keep = Export.journalURL(for: copy)
+    for file in [note, a, b, journal, keep] { try Data("тест".utf8).write(to: file) }
+    let plan = try RecordingTrash(
+      [source, copy],
+      history: [source.path: [a.path, b.path, journal.path], copy.path: [note.path, keep.path], "/other": [note.path]])
+    guard plan.artifacts.count == 4 else { throw Failure("Учитываются чужие файлы") }
+    let bin = dir.appendingPathComponent("Тестовая корзина")
+    try fm.createDirectory(at: bin, withIntermediateDirectories: false)
+    let result = await plan.move(includeArtifacts: true) { file in
+      if file == copy { throw Failure("Защищено") }
+      try fm.moveItem(at: file, to: bin.appendingPathComponent(file.lastPathComponent))
+    }
+    guard result.errors.count == 1, result.removed == [source], fm.fileExists(atPath: copy.path),
+      fm.fileExists(atPath: note.path), !fm.fileExists(atPath: a.path),
+      !fm.fileExists(atPath: b.path), !fm.fileExists(atPath: journal.path), fm.fileExists(atPath: keep.path)
+    else { throw Failure("Ошибка обработки связанных файлов") }
+    let mediaOnly = try RecordingTrash([copy], history: [copy.path: [note.path, keep.path]])
+    let single = await mediaOnly.move(includeArtifacts: false) { file in
+      try fm.moveItem(at: file, to: bin.appendingPathComponent(file.lastPathComponent))
+    }
+    guard single.removed == [copy], fm.fileExists(atPath: note.path), fm.fileExists(atPath: keep.path) else {
+      throw Failure("Текст должен сохраниться")
+    }
+    print("Оба варианта удаления, независимые файлы, общие ссылки и частичный отказ проверены")
+  }
+}
