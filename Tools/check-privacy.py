@@ -3,6 +3,7 @@
 Only report rule names and file positions, never the matching value.
 """
 import argparse
+import hashlib
 import re
 import subprocess
 import sys
@@ -24,9 +25,16 @@ private_file = re.compile(
     r"credentials\.json|__MACOSX)(?:/|$)|"
     r"\.(?:p8|key|pem|p12|pfx|mobileprovision|provisionprofile|log|transcript\.json|jitsi\.json|sqlite.*|"
     r"pcm|m4a|mp3|wav|aac|flac|aiff?|caf|mp4|mov|webm|ogg|opus|mkv)$")
-# Only application icons belong in the source tree. The release has its own binaries.
+# The release has its own binaries. Keep exceptions for source assets explicit.
 icons = {"Branding/VoXcribe.icns", "Browser/Chrome/icon16.png", "Browser/Chrome/icon32.png",
          "Browser/Chrome/icon48.png", "Browser/Chrome/icon128.png"}
+# Pin synthetic README screenshots by path and content, including historical versions.
+readme_images = {
+    "images/chat.png": {"621663c8970789ed307dc37320eb4de1affa854b9b1961ff3302144ca287730e"},
+    "images/jitsi.png": {"bde9aff1bfd2ca2948c5b7dfeed90b498a606e56e67f45c77a3d283a07d349be"},
+    "images/text.png": {"c759dca958c33a5c43f2babcc26915b3b6a284948e66a06a845d0b1294ee2829"},
+    "images/workspace.png": {"4353c509d8a9d417fb0c953fbe7639fa3fdc7c22a8110761611c7a685f676a34"},
+}
 artifact = re.compile(
     r"(?i)(?:^|/)(?:Screenshots|Benchmarks|__pycache__|DerivedData|Preview|Assets|dist|\.build|\.swiftpm|node_modules|Models|Recordings|[^/]+\.(?:app|mlmodelc|mlpackage|dSYM))(?:/|$)|"
     r"\.(?:mlmodel|zip|tgz|tar|gz|bz2|xz|zst|7z|rar|pkg|dmg|bak|bin|err|png|icns|jpe?g|gif|webp|heic|pdf|svg)$")
@@ -37,7 +45,11 @@ count = 0
 def examine(name, data, *, packaged=False):
     global count, issues
     count += 1
-    if not packaged and name not in icons and (artifact.search(name) or b"\0" in data):
+    if not packaged and name in readme_images:
+        if hashlib.sha256(data).hexdigest() not in readme_images[name]:
+            print(f"Объект {count} — несогласованный снимок экрана", file=sys.stderr)
+            issues += 1
+    elif not packaged and name not in icons and (artifact.search(name) or b"\0" in data):
         print(f"Объект {count} — посторонний файл или двоичные данные", file=sys.stderr)
         issues += 1
     if private_file.search(name) or (not packaged and name.lower().endswith(".txt")):
