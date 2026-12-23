@@ -116,7 +116,7 @@ extension NSToolbarItem.Identifier {
     state.windowVisible = { [weak self] in self?.window.occlusionState.contains(.visible) == true }
     window.session = state
     window.configureWindowShadows()
-    window.title = "VoXcribe"
+    window.title = AppFooter.title
     window.isReleasedWhenClosed = false
     window.collectionBehavior = []
     window.toolbarStyle = .unified
@@ -484,6 +484,13 @@ extension NSToolbarItem.Identifier {
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     if state.recordings.deleting || state.recordings.editing?.saving == true {
+      return .terminateCancel
+    }
+    if state.recordings.movieJob.busy {
+      let alert = NSAlert()
+      alert.messageText = "Видео ещё сохраняется"
+      alert.informativeText = "Дождитесь завершения или отмените сборку в окне VoXcribe."
+      alert.runModal()
       return .terminateCancel
     }
     if state.recordings.merging {

@@ -38,3 +38,4 @@ jobs:
           "$NODE_PATH/.bin/playwright-core" install chromium
           node Tools/test-connect.cjs
           bash Tools/test-bridge.sh
+          VX_TEST_TAB=1 bash Tools/test-bridge.sh

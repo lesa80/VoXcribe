@@ -122,9 +122,13 @@ struct Library: View {
   let folder: RecordingFolder
   let narrow: Bool
   let choice: Bool
-  @AppStorage("stackWhenWide") private var stacked = false
+  let stacked: Bool
+  @AppStorage("stackWhenWide") private var stackWhenWide = false
   @FocusState var focus: Bool
   @Environment(\.colorScheme) var scheme
+  private var footer: some View {
+    AppFooter().padding(.horizontal, 18).padding(.bottom, 16)
+  }
   var body: some View {
     let (_, filtered, sections) = m.listing
     VStack(spacing: 0) {
@@ -149,9 +153,9 @@ struct Library: View {
           Spacer()
           if choice && !m.multi {
             LibraryButton(
-              stacked ? "Показать три колонки" : "Поместить список под диктофоном",
-              stacked ? "rectangle.split.3x1" : "rectangle.split.2x1"
-            ) { stacked.toggle() }
+              stackWhenWide ? "Показать три колонки" : "Поместить список под диктофоном",
+              stackWhenWide ? "rectangle.split.3x1" : "rectangle.split.2x1"
+            ) { stackWhenWide.toggle() }
           }
           LibraryButton("Поиск", "magnifyingglass") {
             m.search = true
@@ -168,6 +172,7 @@ struct Library: View {
           .bottom, 10)
       }
       ExportStatus(state: state)
+      MovieStatus(job: m.movieJob).padding(.horizontal, 14)
       if let url = job.backgroundFile, job.autoClock != nil {
         HStack(spacing: 8) {
           Button {
@@ -215,30 +220,45 @@ struct Library: View {
           .padding(.horizontal, 12).padding(.vertical, 6)
       }
       if filtered.isEmpty && active && !m.multi && m.query.isEmpty {
-        Spacer(minLength: 0)
+        if stacked { footer } else { Spacer(minLength: 0) }
       } else if filtered.isEmpty {
-        ContentUnavailableView(
-          m.clips.isEmpty ? "Записей пока нет" : "Ничего не найдено",
-          systemImage: m.clips.isEmpty ? "waveform" : "magnifyingglass",
-          description: Text(
-            m.clips.isEmpty
-              ? "Завершите запись или импортируйте файл." : "Попробуйте другое название.")
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(spacing: 0) {
+          if stacked && !m.multi { Color.clear }
+          ContentUnavailableView(
+            m.clips.isEmpty ? "Записей пока нет" : "Ничего не найдено",
+            systemImage: m.clips.isEmpty ? "waveform" : "magnifyingglass",
+            description: Text(
+              m.clips.isEmpty
+                ? "Завершите запись или импортируйте файл." : "Попробуйте другое название.")
+          ).fixedSize(horizontal: false, vertical: stacked && !m.multi).layoutPriority(1)
+          if stacked && !m.multi { footer }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(sections.days, id: \.self) { day in
-              let items = sections.items[day] ?? []
-              if !items.isEmpty {
-                Text(day).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
-                  .padding(.horizontal, 12).padding(.top, day == "Сегодня" ? 7 : 14).padding(
-                    .bottom, 6)
-                ForEach(items) { row in FileRow(m: m, job: job, clip: row).onAppear { m.prioritize(row.id) } }
+        GeometryReader { viewport in
+          ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+              ForEach(sections.days, id: \.self) { day in
+                let items = sections.items[day] ?? []
+                if !items.isEmpty {
+                  Text(day).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 12).padding(.top, day == "Сегодня" ? 7 : 14).padding(
+                      .bottom, 6)
+                  ForEach(items) { row in FileRow(m: m, job: job, clip: row).onAppear { m.prioritize(row.id) } }
+                }
               }
-            }
-          }.padding(.horizontal, 12).padding(.bottom, 8)
-        }.scrollIndicators(.hidden)
+            }.padding(.horizontal, 12).padding(.bottom, 8)
+              .overlay {
+                if stacked && !m.multi {
+                  GeometryReader { list in
+                    let free = viewport.size.height - list.size.height
+                    if free > 0 {
+                      footer.frame(width: list.size.width, height: free).offset(y: list.size.height)
+                    }
+                  }
+                }
+              }
+          }.scrollIndicators(.hidden)
+        }
       }
       if m.multi || (!narrow && m.current != nil) {
         Divider().padding(.horizontal, narrow ? 14 : 22)
@@ -311,63 +331,127 @@ struct Library: View {
             .controlSurface()
         }
       }
-      .sheet(item: $m.pendingTrash) { plan in
-        TrashDialog(plan: plan, files: m, job: job)
-      }
-      .sheet(isPresented: $m.confirm) { MergeOrder(files: m, folder: folder) }
-      .alert(
-        "Записи",
-        isPresented: Binding(get: { m.problem != nil }, set: { if !$0 { m.problem = nil } })
-      ) {
-        Button("OK") { m.problem = nil }
-      } message: {
-        Text(m.problem ?? "")
-      }
+      .sheet(isPresented: $m.confirm) { MergeOrder(files: m, job: job, folder: folder) }
       .background((scheme == .dark ? Color(white: 0.131) : .white).ignoresSafeArea())
   }
 }
 
 struct MergeOrder: View {
   @ObservedObject var files: Recordings
+  let job: Transcription
   let folder: RecordingFolder
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Label("Объединить в M4A", systemImage: "waveform").font(.title2.bold())
-      Text("Файлы склеятся сверху вниз. Исходники останутся на диске.").foregroundStyle(.secondary)
-      ScrollView {
-        ForEach(Array(files.chosen.enumerated()), id: \.element.id) { i, clip in
-          HStack(spacing: 10) {
-            Text(String(i + 1)).foregroundStyle(.white).frame(width: 22, height: 22).background(
-              .blue, in: Circle())
-            Text(clip.name).lineLimit(1).truncationMode(.middle)
-            Spacer()
-            Text(durationText(clip.seconds)).monospacedDigit().foregroundStyle(.secondary)
-            Button {
-              files.selection.swapAt(i, i - 1)
-            } label: {
-              Image(systemName: "chevron.up")
-            }.actionStyle(icon: true).disabled(i == 0)
-              .help("Переместить выше").accessibilityLabel("Переместить выше")
-            Button {
-              files.selection.swapAt(i, i + 1)
-            } label: {
-              Image(systemName: "chevron.down")
-            }.actionStyle(icon: true).disabled(i + 1 == files.selection.count)
-              .help("Переместить ниже").accessibilityLabel("Переместить ниже")
-          }.padding(10).background(
-            .quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+    if #available(macOS 15, *) {
+      content.presentationSizing(.fitted)
+    } else {
+      content
+    }
+  }
+
+  private var content: some View {
+    let clips = files.chosen
+    let ready = clips.count >= 2 && clips.count == files.selection.count
+      && clips.allSatisfy { !$0.missing && $0.seconds > 0 }
+    return VStack(alignment: .leading, spacing: 16) {
+      VStack(alignment: .leading, spacing: 6) {
+        Label("Объединить в M4A", systemImage: "waveform").font(.title2.bold())
+        Text("Записи объединятся сверху вниз. В M4A войдёт только звук.")
+          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
+      GeometryReader { space in
+        let controls = space.size.width < 580
+          ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 8))
+          : AnyLayout(HStackLayout(spacing: 12))
+        ScrollView {
+          LazyVStack(spacing: 10) {
+            ForEach(Array(clips.enumerated()), id: \.element.id) { i, clip in
+              HStack(spacing: 12) {
+                Text(String(i + 1)).font(.callout.bold()).monospacedDigit()
+                  .foregroundStyle(Color.accentColor).padding(.horizontal, 6)
+                  .frame(minWidth: 26, minHeight: 26)
+                  .background(Color.accentColor.opacity(0.12), in: Capsule())
+                RecordingFileInfo(clip: clip)
+                controls {
+                  RecordingDuration(seconds: clip.seconds)
+                  HStack(spacing: 6) {
+                    Button { files.selection.swapAt(i, i - 1) } label: {
+                      Image(systemName: "chevron.up")
+                    }.actionStyle(icon: true).disabled(i == 0)
+                      .help("Переместить выше").accessibilityLabel("Переместить выше")
+                    Button { files.selection.swapAt(i, i + 1) } label: {
+                      Image(systemName: "chevron.down")
+                    }.actionStyle(icon: true).disabled(i + 1 == clips.count)
+                      .help("Переместить ниже").accessibilityLabel("Переместить ниже")
+                  }.fixedSize()
+                }.fixedSize()
+              }.padding(14)
+                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+            }
+          }.padding(.trailing, 12)
         }
-      }.frame(height: min(256, CGFloat(files.selection.count) * 52))
+      }
+      Toggle("После объединения предложить удалить исходные наборы", isOn: $files.cleanupAfterMerge)
+        .toggleStyle(.checkbox)
+        .help("После сохранения M4A можно проверить записи и связанные файлы перед переносом в Корзину.")
       HStack {
-        Text("Итого " + durationText(files.total)).font(.headline)
+        Text("Итого  " + (ready ? RecordingDuration.format(files.total) : "—")).font(.headline).monospacedDigit()
         Spacer()
         Button("Отмена") { files.confirm = false }.actionStyle().keyboardShortcut(.cancelAction)
         Button("Объединить") {
           files.confirm = false
-          files.combine(in: folder.url)
-        }.actionStyle(.blue).keyboardShortcut(.defaultAction)
+          files.combine(in: folder.url, job: job)
+        }.actionStyle(.blue).keyboardShortcut(.defaultAction).disabled(!ready)
       }.controlSize(.large)
-    }.padding(22).frame(width: 460)
+    }.padding(22)
+      .frame(minWidth: 500, idealWidth: 740, maxWidth: .infinity,
+        minHeight: 350, idealHeight: min(640, 200 + CGFloat(clips.count) * 100), maxHeight: .infinity)
+  }
+}
+
+private struct RecordingDuration: View {
+  let seconds: Double
+
+  var body: some View {
+    VStack(alignment: .trailing, spacing: 4) {
+      Text("Длительность").font(.caption).foregroundStyle(.secondary)
+      Text(Self.format(seconds)).font(.system(size: 14, weight: .medium, design: .rounded))
+        .monospacedDigit()
+    }.fixedSize()
+  }
+
+  static func format(_ seconds: Double) -> String {
+    guard seconds.isFinite, seconds > 0 else { return "—" }
+    let hundredths = Int((seconds * 100).rounded())
+    return clockText(Double(hundredths / 100)) + String(format: ",%02d", hundredths % 100)
+  }
+}
+
+private struct RecordingFileInfo: View {
+  let clip: Clip
+
+  private var details: String {
+    var parts = [clip.source]
+    if let size = clip.fileSize {
+      parts.append(size.formatted(.byteCount(style: .file)).replacingOccurrences(of: " ", with: "\u{a0}"))
+    }
+    if clip.done { parts.append("Есть текст") }
+    return parts.joined(separator: "  ·  ")
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text(verbatim: clip.id.lastPathComponent).font(.system(size: 14, weight: .semibold))
+      if clip.missing {
+        Label("Файл недоступен", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+      } else if clip.fileSize != nil {
+        Text(clip.mergeTime).monospacedDigit()
+        Text(details).foregroundStyle(.secondary)
+      } else {
+        Text("Читаем сведения о файле…").foregroundStyle(.secondary)
+      }
+    }.font(.callout).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+      .frame(maxWidth: .infinity, alignment: .leading).help(clip.id.path)
   }
 }
 
@@ -415,62 +499,116 @@ private struct SelectionTools: View {
   }
 }
 
-private struct TrashDialog: View {
+struct TrashDialog: View {
   let plan: RecordingTrash
   @ObservedObject var files: Recordings
-  @ObservedObject var job: Transcription
+  let job: Transcription
   private var include: Bool { files.includeArtifacts }
   private var count: Int { plan.sources.count + (include ? plan.artifacts.count : 0) }
+
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      HStack(spacing: 12) {
-        Image(systemName: "trash").font(.title2).foregroundStyle(.red)
-          .frame(width: 42, height: 42).background(.red.opacity(0.1), in: Circle())
-        VStack(alignment: .leading, spacing: 4) {
-          Text(plan.sources.count == 1 ? "Удалить запись?" : "Удалить выбранные записи?").font(
-            .title2.bold())
+    if #available(macOS 15, *) {
+      content.presentationSizing(.fitted)
+    } else {
+      content
+    }
+  }
+
+  private var content: some View {
+    let clips = Dictionary(uniqueKeysWithValues: files.clips.map { ($0.id, $0) })
+    let groups = plan.groupedArtifacts()
+    let bytes = plan.sources.reduce(0) { $0 + $1.size }
+      + (include ? plan.artifacts.reduce(0) { $0 + $1.size } : 0)
+    let preferred = (plan.merged == nil ? 195 : 225) + plan.sources.count * 110 + plan.artifacts.count * 45
+    return VStack(alignment: .leading, spacing: 16) {
+      VStack(alignment: .leading, spacing: 6) {
+        Label(plan.merged != nil ? "Удалить исходные наборы?" :
+          (plan.sources.count == 1 ? "Удалить запись?" : "Удалить выбранные записи?"),
+          systemImage: "trash").font(.title2.bold())
+        if let merged = plan.merged {
+          Label {
+            Text(verbatim: merged.id.lastPathComponent)
+          } icon: {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+          }.help(merged.id.path)
+          Text("В M4A сохранён только звук. Проверьте список перед удалением видео и расшифровок.")
+            .foregroundStyle(.secondary)
+        } else {
           Text("В Корзину попадут исходные файлы, включая импортированные.")
-            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(.secondary)
         }
-      }
+      }.fixedSize(horizontal: false, vertical: true)
       ScrollView {
-        VStack(alignment: .leading, spacing: 10) {
-          ForEach(plan.sources) { file in row(file.id, icon: "waveform") }
-          if !plan.artifacts.isEmpty {
-            Divider()
-            ForEach(plan.artifacts) { file in
-              row(file.id, icon: "doc.text").opacity(include ? 1 : 0.5)
-            }
+        LazyVStack(spacing: 10) {
+          ForEach(plan.sources) { source in
+            let clip = clips[source.id] ?? Clip(id: source.id, date: Date(), missing: true)
+            VStack(alignment: .leading, spacing: 9) {
+              HStack(alignment: .top, spacing: 12) {
+                Image(systemName: clip.glyph).foregroundStyle(clip.ink).frame(width: 20)
+                VStack(alignment: .leading, spacing: 5) {
+                  RecordingFileInfo(clip: clip)
+                  directory(source.id)
+                }
+                RecordingDuration(seconds: clip.seconds)
+              }
+              if let artifacts = groups[source.id] {
+                Divider()
+                ForEach(artifacts) { file in
+                  artifact(file, source: source.id)
+                }
+              }
+            }.padding(14)
+              .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
           }
-        }.padding(14)
-      }.frame(height: min(188, CGFloat(plan.sources.count + plan.artifacts.count) * 48 + 32))
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 16))
+        }.padding(.trailing, 12)
+      }
       if !plan.artifacts.isEmpty {
         Toggle("Удалить также связанные файлы (\(plan.artifacts.count))", isOn: $files.includeArtifacts)
           .toggleStyle(.checkbox)
-      } else {
-        Text("Связанных файлов нет. Остальные файлы останутся на диске.").foregroundStyle(
-          .secondary)
       }
       HStack {
-        Text("Файлов в Корзину: \(count)").foregroundStyle(.secondary)
-        Spacer()
-        Button("Отмена") { files.pendingTrash = nil }.keyboardShortcut(.cancelAction).actionStyle()
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Файлов в Корзину: \(count)").font(.headline)
+          Text(bytes.formatted(.byteCount(style: .file))).font(.caption).foregroundStyle(.secondary)
+        }
+        Spacer(minLength: 8)
+        Button(plan.merged == nil ? "Отмена" : "Оставить исходники") {
+          files.pendingTrash = nil
+        }.keyboardShortcut(.cancelAction).actionStyle()
         Button("В Корзину", role: .destructive) {
           Task { await files.trash(plan, includeArtifacts: include, job: job) }
-        }.actionStyle(.red).disabled(files.deleting)
+        }.actionStyle(.red).disabled(files.deleting || files.exporting)
       }.controlSize(.large)
-    }.padding(22).frame(width: 490)
+    }.padding(22)
+      .frame(minWidth: 530, idealWidth: 740, maxWidth: .infinity,
+        minHeight: 360, idealHeight: CGFloat(min(660, preferred)), maxHeight: .infinity)
   }
-  private func row(_ file: URL, icon: String) -> some View {
-    HStack(spacing: 10) {
-      Image(systemName: icon).foregroundStyle(.secondary).frame(width: 22)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(file.lastPathComponent).font(.headline)
-        Text(file.deletingLastPathComponent().path).font(.caption).foregroundStyle(.secondary)
-      }.lineLimit(1).truncationMode(.middle)
+
+  private func directory(_ url: URL) -> some View {
+    Text(verbatim: url.deletingLastPathComponent().path).font(.caption).foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func artifact(_ file: RecordingTrash.File, source: URL) -> some View {
+    let name = file.id.lastPathComponent
+    let kind: (String, String)
+    if name.hasSuffix(".jitsi.mp4") { kind = ("video", "Видео Jitsi Meet") }
+    else if name.hasSuffix(".jitsi.json") { kind = ("person.2", "Журнал встречи") }
+    else if name.hasSuffix(".transcript.json") { kind = ("text.bubble", "Данные расшифровки") }
+    else { kind = ("doc.text", "Текст расшифровки") }
+    return HStack(alignment: .top, spacing: 12) {
+      Image(systemName: kind.0).frame(width: 20).foregroundStyle(.secondary)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(verbatim: name).fixedSize(horizontal: false, vertical: true)
+        Text(kind.1 + (plan.isShared(file) ? " · Общий файл" : "") + (include ? "" : " · Останется на диске"))
+          .font(.caption).foregroundStyle(.secondary)
+        if file.id.deletingLastPathComponent() != source.deletingLastPathComponent() {
+          directory(file.id)
+        }
+      }
       Spacer(minLength: 0)
-    }.help(file.path)
+      Text(file.size.formatted(.byteCount(style: .file))).monospacedDigit().fixedSize()
+    }.font(.callout).padding(.leading, 32).help(file.id.path)
   }
 }
 

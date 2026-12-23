@@ -70,8 +70,11 @@ globalThis.VoXcribeVideo = function (send, failed) {
       throw Error('Unsupported AVC frame size')
     }
     async function encode(frame,source) {
-      const now=performance.timeOrigin+performance.now()
+      // Pace frames on a monotonic clock. Swift checks capture time against the
+      // wall clock, which can diverge from a long-lived document's origin after sleep.
+      const now=performance.now()
       if (now < item.due-1 || item.encoder?.encodeQueueSize>2) return
+      const capturedAt=Date.now()
       const w=frame.displayWidth,h=frame.displayHeight
       if (!w || !h) return
       if (!item.encoder) {
@@ -91,7 +94,7 @@ globalThis.VoXcribeVideo = function (send, failed) {
         ctx.drawImage(frame,(width-w*s)/2,(height-h*s)/2,w*s,h*s)
         pixels=item.canvas
       }
-      const sample=new VideoFrame(pixels,{timestamp:Math.round(now*1000)})
+      const sample=new VideoFrame(pixels,{timestamp:capturedAt*1000})
       try {
         const keyFrame=!item.keyAt || now-item.keyAt>=2000
         item.encoder.encode(sample,{keyFrame})

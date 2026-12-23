@@ -112,6 +112,23 @@ final class AutoSegments {
     return clip != nil
   }
 
+  // The detector may have opened a clip since the UI last polled it.
+  func startManual(at time: Double) throws {
+    if clip == nil {
+      let folder = try makeFolder()
+      start = time
+      clip = AudioClip(folder: folder, started: Date(), directory: directory)
+    }
+    _ = setDetection(false, at: time)
+  }
+
+  private func makeFolder() throws -> URL {
+    let folder = root.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(
+      at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    return folder
+  }
+
   func disconnect(_ id: Int) {
     if id == 0 { floor = MicrophoneFloor() }
     activity[id] = -100
@@ -162,9 +179,7 @@ final class AutoSegments {
     guard let speechAt, let first = buffer.first, first.time <= speechAt else { return }
     lastSpeech = max(lastSpeech, speechAt)
     guard clip == nil else { return }
-    let folder = root.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(
-      at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let folder = try makeFolder()
     start = max(first.time, probe.start - 0.65)
     let end = buffer.last?.end ?? probe.end
     clip = AudioClip(

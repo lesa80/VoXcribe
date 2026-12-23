@@ -18,7 +18,8 @@ async function start(msg) {
   heartbeat()
   try {
     const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{mandatory:{
-      chromeMediaSource:'tab',chromeMediaSourceId:streamId,maxFrameRate:config.fps,
+      // Request refresh frames even when the meeting shows a static slide.
+      chromeMediaSource:'tab',chromeMediaSourceId:streamId,minFrameRate:1,maxFrameRate:config.fps,
       maxWidth:config.quality?Math.ceil(config.quality*16/9):7680,maxHeight:config.quality||4320
     }}})
     const [track]=stream.getVideoTracks()

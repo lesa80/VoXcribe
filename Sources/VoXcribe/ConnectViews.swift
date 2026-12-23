@@ -231,8 +231,14 @@ struct ConnectSettings: View {
     VStack(alignment: .leading, spacing: 10) {
       Label("Встреча", systemImage: "video").font(.headline)
       Divider()
+      if meeting.ignoringJitsi {
+        Label("На панели записи выключен переключатель «Учитывать встречи Jitsi».", systemImage: "video.slash.fill")
+          .font(.callout).foregroundStyle(.secondary)
+      }
       SettingSwitch(title: "Запускать VoXcribe при входе", isOn: $meeting.options.launch)
+        .disabled(meeting.ignoringJitsi)
       SettingSwitch(title: "Показывать дорожки при подключении", isOn: $meeting.options.monitor)
+        .disabled(meeting.ignoringJitsi)
       HStack {
         Text("Ждать восстановления связи")
         Spacer(minLength: 0)
@@ -241,7 +247,7 @@ struct ConnectSettings: View {
         }.labelsHidden().fixedSize()
       }.frame(minHeight: 28)
       Text(
-        "Кнопка «Автозапись» на панели Jitsi Meet запускает запись при входе в комнату. Автозапись по речи на время встречи приостанавливается."
+        "В блоке «Автозапись» включите «При входе в Jitsi Meet», чтобы записывать встречи автоматически. Автозапись по речи на время встречи приостанавливается."
       )
       .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }.padding(16).frame(
@@ -319,40 +325,54 @@ struct MeetingControls: View {
   }
 
   var body: some View {
-    VStack(spacing: 8) {
-      HStack(spacing: 12) {
-        Button {
-          if meeting.connected && state.meetingContext { meeting.showStreams() }
-          else { meeting.settings() }
-        } label: {
-          VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-              Circle().fill(meeting.connected ? Color.green : meeting.online ? .accentColor : .secondary)
-                .frame(width: 8, height: 8)
-              Text(meeting.site.title).font(.system(size: 14, weight: .semibold))
-              Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary).accessibilityHidden(true)
-            }
-            Group {
-              if meeting.recording && !meeting.tabLive && !meeting.tabProblem.isEmpty {
-                Label("Проверьте захват вкладки", systemImage: "exclamationmark.triangle.fill")
-                  .foregroundStyle(.orange).help(meeting.tabProblem)
-              } else {
-                Text(meeting.status).foregroundStyle(.secondary)
-              }
-            }
-            .font(.system(size: 12)).minimumScaleFactor(0.85)
-            .padding(.leading, 14)
-          }
-          .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-        }.buttonStyle(.plain).help(meeting.site.title + " · " + meeting.status)
-        videoMenu.fixedSize()
+    RecordingOptionsCard(compact: compact) {
+      HStack(spacing: 9) {
+        connection
+        videoMenu.fixedSize().disabled(meeting.ignoringJitsi)
       }
-      RecordingPill(
-        state: state, compact: compact, meeting: true, automatic: meeting.options.automatic,
-        canToggle: meeting.prepared || meeting.options.automatic,
-        canStart: meeting.canStart, toggle: meeting.setAuto, start: { meeting.start() })
+      Divider()
+      HStack(spacing: 9) {
+        Image(systemName: meeting.followsJitsi ? "eye" : "eye.slash")
+          .frame(width: 20).foregroundStyle(.secondary).accessibilityHidden(true)
+        Text("Учитывать встречи Jitsi").frame(maxWidth: .infinity, alignment: .leading)
+        Toggle("Учитывать встречи Jitsi", isOn: $meeting.followsJitsi)
+          .labelsHidden().tint(.blue).disabled(meeting.recording)
+      }
+      .help(meeting.recording ? "Сначала остановите запись встречи" :
+        "Выключите, чтобы вход в Jitsi не влиял на обычную запись и ожидание речи. Выбор сохранится после перезапуска.")
     }
+  }
+
+  private var connection: some View {
+    Button {
+      if meeting.connected && state.meetingContext { meeting.showStreams() }
+      else { meeting.settings() }
+    } label: {
+      HStack(spacing: 9) {
+        Image(systemName: meeting.ignoringJitsi ? "video.slash.fill" : "person.2.fill")
+          .frame(width: 20)
+          .foregroundStyle(meeting.ignoringJitsi ? Color.secondary :
+            meeting.connected ? .green : meeting.online ? .accentColor : .secondary)
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 5) {
+            Text(meeting.site.title).fontWeight(.semibold).lineLimit(1)
+            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+              .foregroundStyle(.secondary).accessibilityHidden(true)
+          }
+          Group {
+            if meeting.recording && !meeting.tabLive && !meeting.tabProblem.isEmpty {
+              Label("Проверьте захват вкладки", systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange).help(meeting.tabProblem)
+            } else {
+              Text(meeting.status).foregroundStyle(.secondary)
+            }
+          }
+          .font(.caption).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    }.buttonStyle(.plain).help(meeting.site.title + " · " + meeting.status)
   }
 }
 

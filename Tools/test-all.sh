@@ -21,4 +21,5 @@ fi
 python3 Tools/test-worker.py
 bash Tools/test-performance.sh
 bash Tools/test-bridge.sh
+VX_TEST_TAB=1 bash Tools/test-bridge.sh
 echo "Проверки установленных компонентов пройдены."

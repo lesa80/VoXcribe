@@ -3,7 +3,7 @@
   "minimum_chrome_version":"116",
   "name":"VoXcribe Connect",
   "description":"Передача отдельных дорожек Jitsi Meet в локальное приложение VoXcribe для macOS.",
-  "version":"1.4.0",
+  "version":"1.4.1",
   "key":"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsbfqL5b5+08hE/dWoG2Z5tHRnb7Czto2ZzZqhCm3Bwcvpnb9o8SeeK5iCJUGzkwgoiulCZXAAsc/eTuNoD4EnkZWt5MEYc348MVVQ6PnfSneV/BzDKidsPyfgDo5vvKWJJtJ0Y47YE5+USbxkA1H9/nYU5PH95oLSi0H6+D0yEEmAn5v7lG2Z287XyFZuStH2O6HuFFLvo+ogX6++Eaa6ZcDiXkkRBcB0cYoOciO0eezpqs2S1w87PvXah80IS6OZA7bBGCrjcHs0BZBjW4cwpwvE0HDa7A+/cHGmniYjMARDetkviOsK83/xkwr8d+d0EQTlFgHBvyIRilg06QzgwIDAQAB",
   "commands":{"capture-meeting-tab":{
     "suggested_key":{"default":"Ctrl+Shift+U","mac":"Command+Shift+U"},

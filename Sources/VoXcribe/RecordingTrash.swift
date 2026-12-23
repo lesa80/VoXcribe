@@ -2,8 +2,10 @@ import Foundation
 
 /// Only files explicitly linked by VoXcribe may accompany the source to the Trash.
 struct RecordingTrash: Identifiable {
-  struct File: Identifiable {
+  struct File: Identifiable, Equatable {
     let id: URL
+    let size: Int
+    private let modified: Date?
     private let device: NSNumber
     private let inode: NSNumber
     init(_ url: URL) throws {
@@ -12,13 +14,14 @@ struct RecordingTrash: Identifiable {
         let device = a[.systemNumber] as? NSNumber, let inode = a[.systemFileNumber] as? NSNumber
       else { throw Failure("Можно удалить только обычный файл. " + url.lastPathComponent) }
       id = url
+      size = (a[.size] as? NSNumber)?.intValue ?? 0
+      modified = a[.modificationDate] as? Date
       self.device = device
       self.inode = inode
     }
     func validate() throws {
-      let current = try File(id)
-      guard device == current.device, inode == current.inode else {
-        throw Failure("Файл заменён после открытия окна. Повторите выбор.")
+      guard try File(id) == self else {
+        throw Failure("Файл изменён или заменён. Повторите выбор.")
       }
     }
   }
@@ -27,13 +30,18 @@ struct RecordingTrash: Identifiable {
     var errors = [String]()
   }
   let id = UUID()
+  let merged: File?
   let sources: [File]
   let artifacts: [File]
   private let owners: [URL: Set<URL>]
 
-  init(_ urls: [URL], history: [String: [String]]) throws {
+  init(_ urls: [URL], history: [String: [String]], merged: File? = nil) throws {
+    self.merged = merged
     sources = try urls.map(File.init)
     let selected = Set(urls.map(\.path))
+    guard merged.map({ selected.contains($0.id.path) }) != true else {
+      throw Failure("Объединённая запись совпадает с исходником.")
+    }
     var links = [URL: Set<URL>]()
     for (owner, paths) in history {
       for path in paths where !selected.contains(path) {
@@ -53,6 +61,20 @@ struct RecordingTrash: Identifiable {
     }
   }
 
+  // Shared files appear once, under the first selected owner.
+  func groupedArtifacts() -> [URL: [File]] {
+    var groups = [URL: [File]]()
+    let order = Dictionary(sources.enumerated().map { ($1.id, $0) }, uniquingKeysWith: min)
+    for file in artifacts {
+      if let first = owners[file.id]?.compactMap({ order[$0] }).min() {
+        groups[sources[first].id, default: []].append(file)
+      }
+    }
+    return groups
+  }
+
+  func isShared(_ file: File) -> Bool { (owners[file.id]?.count ?? 0) > 1 }
+
   func move(
     includeArtifacts: Bool,
     trash: (URL) throws -> Void = {
@@ -60,6 +82,15 @@ struct RecordingTrash: Identifiable {
     }
   ) async -> Result {
     var result = Result()
+    if let merged {
+      do {
+        try merged.validate()
+        for source in sources { try source.validate() }
+      } catch {
+        result.errors.append("Объединённая запись или исходники изменились. Файлы сохранены.")
+        return result
+      }
+    }
     func moveOne(_ file: File) -> Bool {
       do {
         try file.validate()

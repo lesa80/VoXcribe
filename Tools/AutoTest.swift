@@ -191,6 +191,18 @@ import Foundation
     // A manual takeover must retain the same file, including silence and unverified audio.
     let hold = AutoSegments(root: scratch, directory: root, verifier: verifier, timeout: 15)
     let data = tone.withUnsafeBytes { Data($0) }
+    let immediate = AutoSegments(root: scratch, directory: root, verifier: verifier, timeout: 15)
+    try immediate.receive(id: 1, data: data, time: 1, rms: 0.2)
+    guard let pending = immediate.nextProbe(at: 2) else { throw Failure("No pending probe") }
+    try immediate.startManual(at: 3)
+    try immediate.complete(pending, speechAt: 1)
+    try immediate.receive(id: 1, data: data, time: 3, rms: 0.2)
+    try immediate.advance(to: 20)
+    guard immediate.status(at: 20).duration == 17 else { throw Failure("Manual start timed out") }
+    try immediate.finish(at: 20)
+    let now = immediate.status(at: 20)
+    guard now.finished.count == 1, now.finished[0].verifier == nil else { throw Failure("Manual start rejected") }
+    print("Ручной старт во время ожидания не зависит от проверки речи")
     try hold.receive(id: 1, data: data, time: 0, rms: 0.2)
     guard let start = hold.nextProbe(at: 1.5) else { throw Failure("Missing initial probe") }
     try hold.complete(start, speechAt: 1.5)

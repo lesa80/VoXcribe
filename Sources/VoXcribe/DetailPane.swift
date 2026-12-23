@@ -9,10 +9,12 @@ struct DetailPane: View {
   private var clip: Clip? { files.clips.first { $0.id == file } }
   private var isAudio: Bool { files.editing != nil }
 
-  private enum Pane { case audio, chat, text }
+  private var movie: MovieEditor? { files.movieEditor?.url == file ? files.movieEditor : nil }
+  private enum Pane { case audio, video, chat, text }
 
   private func controls(_ file: URL, width: CGFloat, inline: Bool) -> some View {
     let complete = job.media?.url == file && job.phase == .complete
+    let hasVideo = files.videoFor == file
     let showChat = complete || (isAudio && clip?.done == true && job.media?.url != file)
     return HStack(spacing: 10) {
       if back {
@@ -27,9 +29,14 @@ struct DetailPane: View {
       Picker(
         "Редактор",
         selection: Binding(
-          get: { isAudio ? Pane.audio : (complete && job.chat ? .chat : .text) },
+          get: { movie != nil ? .video : isAudio ? Pane.audio : (complete && job.chat ? .chat : .text) },
           set: { pane in
             guard let clip, job.applyReply() else { return }
+            if pane == .video {
+              files.showMovie(file)
+              return
+            }
+            files.closeMovie()
             if pane == .audio {
               job.showAudio(clip)
             } else if job.media?.url == clip.id && (complete || job.phase == .ready || job.locked) {
@@ -41,12 +48,13 @@ struct DetailPane: View {
           })
       ) {
         Text("Аудио").tag(Pane.audio)
+        if hasVideo { Text("Видео").tag(Pane.video) }
         if showChat { Text("Чат").tag(Pane.chat) }
         Text("Текст").tag(Pane.text)
-      }.labelsHidden().pickerStyle(.segmented).frame(width: showChat ? 234 : 174)
+      }.labelsHidden().pickerStyle(.segmented).frame(width: (showChat ? 234 : 174) + (hasVideo ? 68 : 0))
         .disabled(clip == nil || (job.locked && job.media?.url != file))
       if !inline { Spacer(minLength: 0) }
-      if !isAudio && !complete {
+      if !isAudio && !complete && movie == nil && (width > 455 || !back) {
         Button {
           NSWorkspace.shared.activateFileViewerSelecting([file])
         } label: {
@@ -89,18 +97,21 @@ struct DetailPane: View {
       let margin: CGFloat = width < 550 ? 16 : min(36, width * 0.036)
       VStack(alignment: .leading, spacing: 0) {
         if let file {
-          let inline = !back && width >= 640
+          let inline = !back && width >= (files.videoFor == file ? 720 : 640)
           if inline {
             HStack(spacing: 20) {
               title(file, width: width)
               controls(file, width: width, inline: true)
             }.frame(height: 84)
           } else {
+            title(file, width: width).padding(.top, 10)
             controls(file, width: width, inline: false)
-            title(file, width: width).padding(.bottom, 12)
           }
           Divider()
-          if let editor = files.editing {
+          if back { MovieStatus(job: files.movieJob) }
+          if let movie {
+            MoviePane(editor: movie, job: files.movieJob, files: files).id(ObjectIdentifier(movie))
+          } else if let editor = files.editing {
             TrackEditor(
               editor: editor, files: files, width: width - margin * 2,
               height: height - (inline ? 84 : 118)
@@ -121,6 +132,7 @@ struct DetailPane: View {
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .background(Color(nsColor: .textBackgroundColor))
+      .task(id: file) { await files.checkVideo(file) }
     }
   }
 }

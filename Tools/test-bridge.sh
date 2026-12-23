@@ -15,6 +15,10 @@ echo "$d"
 bundle="$d/ConnectFixture.app/Contents"
 mkdir -p "$bundle/Resources" "$bundle/Helpers" "$bundle/MacOS" "$d/src"
 cp -R Browser/Chrome "$bundle/Resources/VoXcribe Connect"
+if [[ "${VX_TEST_TAB:-}" == 1 ]]; then
+  # Simulate a background document that predates an hour of system sleep.
+  echo "Object.defineProperty(performance,'timeOrigin',{value:performance.timeOrigin-3600000})" >> "$bundle/Resources/VoXcribe Connect/offscreen.js"
+fi
 cp Info.plist "$bundle/Info.plist"
 plutil -replace CFBundleIdentifier -string "app.voxcribe.test.$(basename "$d")" "$bundle/Info.plist"
 plutil -replace CFBundleExecutable -string "Fixture" "$bundle/Info.plist"
@@ -29,11 +33,28 @@ sed -i '' '/^  func enable(_ i: Int) throws {/,/^  }$/c\
   func enable(_ i: Int) throws { enabledAt[i] = ProcessInfo.processInfo.systemUptime }
 ' "$d/src/Session.swift"
 grep -q 'func enable(_ i: Int) throws { enabledAt' "$d/src/Session.swift"
+# Feed only the fixture's segment queue, without opening an audio device.
+cat >> "$d/src/Recorder.swift" <<'SWIFT'
+
+extension Recorder {
+  func injectTestAudio() throws {
+    try queue.sync {
+      try segments?.receive(id: 1, data: Data(count: 24000), time: 0, rms: 0)
+    }
+  }
+}
+SWIFT
 swiftc -target arm64-apple-macos14.2 "$d/host.swift" -o "$bundle/Helpers/VoXcribeBridge"
 swiftc -target arm64-apple-macos14.2 "$d/src/"*.swift Tools/ConnectIntegration.swift -o "$bundle/MacOS/Fixture"
 "$bundle/MacOS/Fixture" "$d" &
 app=$!
-for _ in {1..50}; do if [ -f "$d/Connect/endpoint" ]; then break; fi; sleep 0.1; done
+# Let the in-process room scenarios finish before Chromium starts posting its own roster.
+for _ in {1..200}; do
+  if [[ -f "$d/browser-ready" ]]; then break; fi
+  kill -0 "$app" 2>/dev/null || exit 1
+  sleep 0.1
+done
+test -f "$d/browser-ready"
 VX_FIXTURE="$d" node Tools/test-connect.cjs
 wait "$app"
 app=

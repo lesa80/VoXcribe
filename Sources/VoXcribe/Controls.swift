@@ -1,4 +1,36 @@
+import AppKit
 import SwiftUI
+
+struct AppFooter: View {
+  static let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "VoXcribe"
+  static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+  static var title: String { version.map { name + " " + $0 } ?? name }
+
+  // Only use surplus height. The footer must never shrink controls or make a list scroll.
+  var body: some View {
+    Color.clear.overlay(alignment: .bottomLeading) {
+      ViewThatFits {
+        branding(icon: 80, title: .system(size: 24, weight: .bold), version: .system(size: 14), gap: 12)
+        branding(icon: 56, title: .system(size: 18, weight: .bold), version: .callout, gap: 9)
+        branding(icon: 36, title: .headline, version: .caption, gap: 8)
+        Color.clear.frame(height: 0)
+      }
+    }.allowsHitTesting(false)
+  }
+
+  private func branding(icon: CGFloat, title: Font, version: Font, gap: CGFloat) -> some View {
+    HStack(spacing: gap) {
+      Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: icon, height: icon)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(Self.name).font(title)
+        if let number = Self.version {
+          Text("Версия " + number).font(version).foregroundStyle(.secondary)
+        }
+      }
+    }.fixedSize().padding(.top, max(14, icon * 0.3)).accessibilityElement(children: .combine)
+  }
+}
 
 // One outline per panel. The shape follows the content, including inside scroll views.
 private struct PanelSurface: ViewModifier {
@@ -12,6 +44,18 @@ private struct PanelSurface: ViewModifier {
     content
       .background(fill.opacity(translucent ? 0.65 : 1), in: shape)
       .overlay(shape.strokeBorder(Color.primary.opacity(0.105), lineWidth: 1).allowsHitTesting(false))
+  }
+}
+
+struct RecordingOptionsCard<Content: View>: View {
+  let compact: Bool
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    VStack(spacing: compact ? 5 : 10) { content }
+      .toggleStyle(.switch).font(.system(size: compact ? 13 : 14, weight: .medium))
+      .padding(.horizontal, compact ? 12 : 17).padding(.vertical, compact ? 8 : 13)
+      .controlSurface(translucent: true)
   }
 }
 

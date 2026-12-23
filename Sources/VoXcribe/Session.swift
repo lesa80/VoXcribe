@@ -28,7 +28,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
   var recorder: Recorder? { session }
   enum AutoStop { case speech, meeting }
   @Published private(set) var pendingAutoStop: AutoStop?
-  // A manually started file keeps its original sources until the user stops it.
+  // A manually started file keeps its original sources until the user chooses to switch.
   var meetingContext: Bool { meetingRecording || (conference.room != nil && phase == .idle) }
   @Published private(set) var speechSuspended = false
   var canRecord: Bool {
@@ -280,6 +280,30 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
   }
   var autoEnabled: Bool { meetingContext ? conference.options.automatic : automatic }
 
+  var speechEnabled: Bool { automatic || speechSuspended }
+  var canToggleSpeech: Bool {
+    !busy && !asking && pendingAutoStop == nil && conference.room == nil
+      && (speechEnabled || manualContinuation || sources.contains(true))
+  }
+
+  var meetingOffer: String? {
+    guard capturing, !automatic, !meetingRecording, !asking, pendingAutoStop == nil,
+      conference.connected, conference.options.available, conference.options.automatic,
+      !conference.skipAutoStart else { return nil }
+    return conference.room
+  }
+
+  func resolveMeetingOffer(room: String, switchToMeeting: Bool) {
+    guard meetingOffer == room else { return }
+    if switchToMeeting {
+      // Closing the file is synchronous. Its export can continue alongside the meeting.
+      finish()
+      if !conference.skipAutoStart { conference.start() }
+    } else {
+      conference.keepOrdinaryRecording()
+    }
+  }
+
   func roomChanged() {
     if conference.room != nil {
       if automatic && capturing {
@@ -291,6 +315,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
       refresh()
       restoreSpeechIfNeeded()
     }
+    changeIcon?()
     objectWillChange.send()
   }
 
@@ -300,10 +325,12 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     if !saveError && !quitAfterSave && !quitWhenFinished { record(auto: true) }
   }
   enum RecordingCommand: Int {
-    case start, pause, resume, stop
+    case start, startMeeting, recordNow, pause, resume, stop
     var title: String {
       switch self {
       case .start: return "Начать запись"
+      case .startMeeting: return "Записать встречу"
+      case .recordNow: return "Записать сейчас"
       case .pause: return "Пауза"
       case .resume: return "Продолжить запись"
       case .stop: return "Стоп"
@@ -311,7 +338,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     }
     var symbol: String {
       switch self {
-      case .start: return "record.circle"
+      case .start, .startMeeting, .recordNow: return "record.circle"
       case .pause: return "pause.fill"
       case .resume: return "play.fill"
       case .stop: return "stop.fill"
@@ -323,7 +350,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     switch phase {
     case .recording: return .pause
     case .paused: return .resume
-    default: return .start
+    default: return meetingContext ? .startMeeting : .start
     }
   }
 
@@ -331,6 +358,8 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     guard !busy, !asking, pendingAutoStop == nil else { return false }
     switch command {
     case .start: return phase == .idle && canRecord
+    case .startMeeting: return conference.canStart
+    case .recordNow: return phase == .recording && waiting && automatic && canRecord
     case .pause: return phase == .recording
     case .resume: return phase == .paused && canRecord
     case .stop: return capturing && !waiting
@@ -342,6 +371,18 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     guard allows(command) else { return }
     switch command {
     case .start, .resume: record()
+    case .startMeeting: conference.start()
+    case .recordNow:
+      do {
+        guard let session else { return }
+        try session.startManualSegment()
+        manualContinuation = true
+        speechSuspended = true
+        waiting = false
+        checkingSpeech = false
+        silence = 0
+        changeIcon?()
+      } catch { problem = error.localizedDescription }
     case .pause: pause()
     case .stop: primaryAction()
     }
@@ -354,6 +395,8 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
       return
     }
     guard autoEnabled else {
+      // Stopping the ordinary recording is not consent to switch to the open meeting.
+      if meetingOffer != nil { conference.keepOrdinaryRecording() }
       finish()
       return
     }
@@ -383,8 +426,12 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     restoreSpeechIfNeeded()
   }
   func toggleAuto(_ enabled: Bool) {
-    guard conference.room == nil, pendingAutoStop == nil, !busy, !asking else { return }
-    if enabled && phase == .idle {
+    guard canToggleSpeech, enabled != speechEnabled else { return }
+    if speechSuspended || (capturing && !segmented) {
+      // Enabling the trigger during a manual recording must not split it on silence.
+      if enabled && !validateSpeechSettings() { return }
+      speechSuspended = enabled
+    } else if enabled && phase == .idle {
       record(auto: true)
     } else if segmented && capturing && enabled != automatic, let session {
       // The UI can be one meter tick behind the detector. Decide on the audio queue.
@@ -400,6 +447,23 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
       }
     }
   }
+
+  private func validateSpeechSettings() -> Bool {
+    transcription.refreshModels()
+    guard transcription.autoReady else {
+      UserDefaults.standard.set(2, forKey: "settingsPage")
+      showingSettings = true
+      problem =
+        "Для автозаписи нужны GigaAM-v4 и Silero VAD. Загрузите обе модели и дождитесь окончания установки."
+      return false
+    }
+    if sources[1] && appFilter.ids?.isEmpty == true {
+      problem = "Выберите приложения в настройках автозаписи или отключите системный звук."
+      return false
+    }
+    return true
+  }
+
   private func setAutomatic(_ value: Bool) {
     segmented = value
     manualContinuation = false
@@ -439,20 +503,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     }
     let continuing = phase == .paused
     if !continuing {
-      if auto {
-        transcription.refreshModels()
-        guard transcription.autoReady else {
-          UserDefaults.standard.set(2, forKey: "settingsPage")
-          showingSettings = true
-          problem =
-            "Для автозаписи нужны GigaAM-v4 и Silero VAD. Загрузите обе модели и дождитесь окончания установки."
-          return
-        }
-      }
-      if auto && sources[1] && appFilter.ids?.isEmpty == true {
-        problem = "Выберите приложения в настройках автозаписи или отключите системный звук."
-        return
-      }
+      if auto && !validateSpeechSettings() { return }
       setAutomatic(auto)
       saveError = false
     }
@@ -607,6 +658,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
       saveError = true
       problem = error.localizedDescription
     }
+    if closeFailed && meetingOffer != nil { conference.keepOrdinaryRecording() }
     if meetingRecording {
       do { try conference.saveJournal(rec) }
       catch { problem = "Не удалось сохранить метаданные встречи. " + error.localizedDescription }
@@ -631,6 +683,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     let meeting = meetingRecording
     if meeting { conference.ended(preventRetry: quit || closeFailed) }
     if closeFailed {
+      speechSuspended = false
       reset()
       recovery = rec.folder
       problem = (problem ?? "Ошибка записи.") + "\nИсходники сохранены для восстановления."
@@ -644,6 +697,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
       .automatic(
         rec.startedAt, directory: rec.destination,
         prefix: meeting ? conference.recordingTitle : "Запись"))
+    restoreSpeechIfNeeded()
   }
   func recover() {
     guard let folder = recovery,

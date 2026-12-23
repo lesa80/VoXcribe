@@ -38,6 +38,7 @@ import Foundation
     let destination = settings.url
     try await EditingTest.run(in: folder)
     try await MeetingTest.run(in: folder)
+    try await MovieTest.run(in: folder)
     try TranscriptTest.run(in: folder)
     let phrases = GigaAM.group([
       .init(frame: 1, token: "▁Прив"), .init(frame: 6, token: "ет"),

@@ -154,6 +154,13 @@ import SwiftUI
     job.showLive()
     session.reset()
     precondition(!session.hasActiveRecording && !files.showingLive)
+    let named = Clip(id: folder.appendingPathComponent("2026-12-23 09-07-05 План отдела.m4a"), date: Date())
+    precondition(named.mergeTime == "Начало 23.12.2026 в 09:07:05")
+    for name in ["previous.m4a", "2026-02-30 10-00-00 Импорт.mp3"] {
+      let imported = Clip(id: folder.appendingPathComponent(name), date: Date())
+      precondition(imported.mergeTime.hasPrefix("Файл создан "))
+    }
+    print("PASS merge times distinguish start from file creation")
     let saved = folder.appendingPathComponent("previous.m4a")
     files.add(saved)
     let transcript = folder.appendingPathComponent("previous.txt")
@@ -201,8 +208,9 @@ import SwiftUI
     let conference = session.conference
     let meetingID = UUID().uuidString
     func send(_ type: String, id: String? = nil) throws -> [String:Any] {
-      let event: [String:Any] = ["type":type, "n":1, "version":"1.4.0", "site":conference.site.key,
-        "meeting":id ?? meetingID, "people":[]]
+      let event: [String:Any] = ["type":type, "n":1, "version":"1.4.1", "site":conference.site.key,
+        "meeting":id ?? meetingID,
+        "people":[["id":"self", "name":"Test", "muted":false, "available":true]]]
       let response = conference.receive(try JSONSerialization.data(withJSONObject:event))
       return try JSONSerialization.jsonObject(with:response) as! [String:Any]
     }
@@ -216,6 +224,8 @@ import SwiftUI
     let ready = try send("room")
     precondition(ready["canStart"] as? Bool == true && conference.recordingTitle == "Команда")
     precondition(!session.allows(.start) && !session.automatic && !session.capturing)
+    precondition(session.recordingCommand == .startMeeting && session.allows(.startMeeting))
+    session.perform(.start)
     session.toggleAuto(true)
     session.primaryAction()
     _ = try send("start", id: UUID().uuidString)
@@ -226,10 +236,147 @@ import SwiftUI
     layout(1440, 820)
     _ = try send("end")
     precondition(session.allows(.start) && !conference.canStart)
+    // Ignoring the integration releases an open room and persists without changing its options.
+    conference.options.launch = true
+    _ = try send("room")
+    precondition(conference.connected && FileManager.default.fileExists(atPath: ConnectInstaller.launch.path))
+    precondition(conference.followsJitsi)
+    conference.followsJitsi = false
+    precondition(conference.room == nil && !files.showingLive && session.allows(.start))
+    precondition(!FileManager.default.fileExists(atPath: ConnectInstaller.launch.path))
+    precondition(conference.ignoringJitsi && !Conference().followsJitsi)
+    conference.setAuto(true)
+    let ignored = try send("room")
+    precondition(ignored["armed"] as? Bool == false && ignored["meeting"] as? Bool == false)
+    precondition(ignored["canStart"] as? Bool == false && ignored["token"] == nil && ignored["video"] == nil)
+    _ = try send("start")
+    precondition(!session.capturing && session.canToggleSpeech && !session.meetingContext)
+    conference.followsJitsi = true
+    precondition(!conference.ignoringJitsi && Conference().followsJitsi)
+    precondition(conference.options.automatic && FileManager.default.fileExists(atPath: ConnectInstaller.launch.path))
+    conference.options.launch = false
+    conference.setAuto(false)
+    print("PASS ignoring Jitsi releases room, blocks browser start and preserves launch and auto settings")
     conference.options.available = false
     _ = try send("room")
     precondition(!conference.connected && session.allows(.start))
     conference.options.available = true
+    func waitFor(_ condition: () -> Bool) {
+      let deadline = Date().addingTimeInterval(5)
+      while !condition() && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+      }
+      precondition(condition(), session.problem ?? "Timed out waiting for recorder")
+    }
+    func startOrdinary() throws -> Recorder {
+      session.sources = [false, true]
+      session.perform(.start)
+      waitFor { session.phase == .recording }
+      let rec = session.recorder!
+      try Data(count: 48000).write(to: rec.folder.appendingPathComponent("1.pcm"))
+      RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+      return rec
+    }
+    func endSyntheticMeeting() throws {
+      try session.recorder!.appendMeeting(2, pcm: Data(count: 24000), at: 0)
+      RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+      _ = try send("end")
+    }
+    session.showingSettings = true  // Don't open completed exports in the editor.
+    conference.setAuto(true)
+    let first = try startOrdinary()
+    conference.setIgnoringJitsi(true)
+    _ = try send("room")
+    precondition(session.meetingOffer == nil && session.recorder === first && session.phase == .recording)
+    conference.setIgnoringJitsi(false)
+    _ = try send("room")
+    precondition(session.meetingOffer == meetingID && session.recorder === first)
+    session.resolveMeetingOffer(room: UUID().uuidString, switchToMeeting: true)
+    precondition(session.recorder === first && !session.meetingRecording)
+    session.resolveMeetingOffer(room: meetingID, switchToMeeting: false)
+    _ = try send("room")
+    precondition(session.meetingOffer == nil && session.recorder === first && conference.options.automatic)
+    session.perform(.stop)
+    _ = try send("room")
+    precondition(session.phase == .idle && conference.canStart && conference.skipAutoStart)
+    _ = try send("end")
+    precondition(!conference.skipAutoStart)
+    let second = try startOrdinary()
+    session.perform(.pause)
+    _ = try send("room")
+    precondition(session.phase == .paused && session.meetingOffer == meetingID && session.recorder === second)
+    session.showingSettings = false
+    layout(396, 480)
+    layout(842, 760)
+    layout(1440, 900)
+    session.showingSettings = true
+    _ = try send("end")
+    session.resolveMeetingOffer(room: meetingID, switchToMeeting: true)
+    precondition(session.phase == .paused && session.recorder === second)
+    _ = try send("room")
+    session.resolveMeetingOffer(room: meetingID, switchToMeeting: true)
+    precondition(session.meetingRecording && session.recorder !== second && session.elapsed == 0)
+    try endSyntheticMeeting()
+    waitFor { session.exports.isEmpty }
+    precondition(session.problem == nil && files.clips.count == 3, session.problem ?? "Missing exports")
+    precondition(files.clips.filter { FileManager.default.fileExists(atPath: Export.journalURL(for: $0.id).path) }.count == 1)
+    print("PASS manual decline, repeated roster, stale decision, paused switch and separate files")
+    if job.autoReady {
+      session.appFilter.restricted = false
+      session.sources = [false, true]
+      session.toggleAuto(true)
+      waitFor { session.phase == .recording && session.waiting }
+      precondition(session.allows(.recordNow))
+      let listening = session.recorder
+      conference.setIgnoringJitsi(true)
+      _ = try send("room")
+      _ = try send("start")
+      precondition(session.recorder === listening && session.waiting && session.automatic && !session.speechSuspended)
+      conference.setIgnoringJitsi(false)
+      _ = try send("room")
+      conference.setIgnoringJitsi(true)
+      precondition(!conference.ignoringJitsi)
+      precondition(session.meetingRecording && session.speechEnabled && !session.canToggleSpeech)
+      precondition(session.meetingOffer == nil && !session.allows(.recordNow))
+      try endSyntheticMeeting()
+      waitFor { session.phase == .recording && session.automatic && session.waiting }
+      waitFor { session.exports.isEmpty }
+      session.perform(.recordNow)
+      precondition(session.manualContinuation && session.speechEnabled && session.hasActiveRecording)
+      let manualRecorder = session.recorder!
+      try manualRecorder.injectTestAudio()
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      session.perform(.stop)
+      waitFor { session.phase == .recording && session.waiting && session.automatic }
+      precondition(files.clips.count == 5 && session.problem == nil)
+      // Start a deterministic active segment, then restore the silence detector.
+      // The detector and model verification are exercised separately by AutoTest.
+      let speechRecorder = session.recorder!
+      try speechRecorder.startManualSegment()
+      precondition(speechRecorder.setSpeechDetection(true))
+      try speechRecorder.injectTestAudio()
+      RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+      session.meter()
+      precondition(session.automatic && session.hasActiveRecording)
+      conference.setIgnoringJitsi(true)
+      _ = try send("room")
+      _ = try send("end")
+      precondition(session.recorder === speechRecorder && session.automatic && session.hasActiveRecording)
+      conference.setIgnoringJitsi(false)
+      _ = try send("room")
+      precondition(session.meetingRecording && session.recorder !== speechRecorder)
+      precondition(session.meetingOffer == nil && session.speechSuspended && session.elapsed == 0)
+      try endSyntheticMeeting()
+      waitFor { session.phase == .recording && session.waiting && session.exports.isEmpty && session.pendingSaves == 0 }
+      precondition(session.problem == nil && files.clips.count == 7)
+      session.toggleAuto(false)
+      waitFor { session.phase == .idle }
+      print("PASS both auto triggers, immediate manual start, active speech handoff and rearming")
+    }
+    conference.setAuto(false)
+    waitFor { session.exports.isEmpty }
+    files.forget(files.clips.map(\.id))
+    session.showingSettings = false
     if job.autoReady {
       session.appFilter.restricted = false
       session.sources = [false, true]
@@ -246,15 +393,18 @@ import SwiftUI
       print("PASS speech waiting suspended and restored after leaving Jitsi")
     }
     session.sources = [true, false]
-    conference.video = VideoOptions(sources: [.tab, .screen, .cameras, .mine, .speaker], quality: 720, fps: 5)
+    let testTab = ProcessInfo.processInfo.environment["VX_TEST_TAB"] == "1"
+    conference.video = VideoOptions(sources: [.tab, .screen, .cameras, .mine, .speaker], quality: testTab ? 1080 : 720, fps: testTab ? 15 : 5)
     precondition(VideoOptions.restored().sources == conference.video.sources)
     conference.setAuto(true)
     print("PASS status, manual room, stale command, general lock, leave, disabled integration")
+    try Data().write(to: folder.appendingPathComponent("browser-ready"))
     var seen = false
     var stopped = false
     var restarted = false
     var disabled = false
     var manual = false
+    var checkingFiles = false
     let initialWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
     var sawSignal = false
     let end = Date().addingTimeInterval(50)
@@ -264,6 +414,7 @@ import SwiftUI
           print("Timeout", session.conference.status, session.problem ?? "")
           exit(1)
         }
+        guard !checkingFiles else { return }
         if session.meetingRecording {
           if !seen {
             precondition(conference.people.count == 1 && conference.people.first?.local == true)
@@ -325,6 +476,7 @@ import SwiftUI
                 options: .regularExpression) != nil
             } && session.allows(.start)
           )
+          checkingFiles = true
           print("PASS manual stop, wait for decision, restart, browser stop, switch off, popup start, three files")
           guard let url = session.recordings.current?.id, url.path.hasPrefix(folder.path) else {
             print(session.problem ?? "No meeting file")
@@ -351,7 +503,9 @@ import SwiftUI
             let clips = try JSONDecoder().decode([VideoClip].self, from: JSONSerialization.data(
               withJSONObject: doc["videoClips"] ?? []))
             let sources = Set(clips.map(\.source))
-            guard sources == [.speaker, .mine, .screen, .cameras],
+            var expected: Set<VideoSource> = [.speaker, .mine, .screen, .cameras]
+            if testTab { expected.insert(.tab) }
+            guard sources == expected,
               Set(clips.filter { $0.source == .cameras }.compactMap(\.participant)) == ["r-Anna", "r-Ivan"]
             else { print("Missing streams", sources); exit(8) }
             for item in clips {
@@ -360,11 +514,21 @@ import SwiftUI
               let streams = try await asset.loadTracks(withMediaType: .video)
               guard let track = streams.first, item.audioSeconds >= 0 else { exit(9) }
               let size = try await track.load(.naturalSize)
-              if item.source == .screen { precondition(size.width == 1280 && size.height == 720) }
-              else { precondition(size.width == 320 && size.height == 180) }
+              if item.source == .tab {
+                precondition(size.width <= 1920 && size.height <= 1080 && item.audioSeconds < 2)
+              } else if item.source == .screen {
+                precondition(size == (testTab ? CGSize(width: 1600, height: 900) : CGSize(width: 1280, height: 720)))
+              } else { precondition(size.width == 320 && size.height == 180) }
               let reader = AVAssetImageGenerator(asset: asset)
               _ = try await reader.image(at: .zero)
               let duration = try await asset.load(.duration)
+              if item.source == .tab {
+                reader.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
+                reader.requestedTimeToleranceAfter = reader.requestedTimeToleranceBefore
+                let late = try await reader.image(at: CMTime(seconds: 9, preferredTimescale: 600))
+                precondition(duration.seconds > 9 && late.actualTime.seconds > 8)
+                print("PASS tab MP4", size, duration.seconds, late.actualTime.seconds)
+              }
               if item.source == .speaker && duration.seconds > 2 {
                 func color(_ image: CGImage) -> [UInt8] {
                   var rgba = [UInt8](repeating: 0, count: 4)
@@ -385,6 +549,24 @@ import SwiftUI
               }
             }
             print("PASS MP4 decode, speaker, local/remote cameras, bounded presentation and journal offsets")
+            let project = try await MovieProject.load(latest)
+            var selection = project.initial
+            let defaults = project.lanes.filter { selection.enabled.contains($0.id) }
+            precondition(!defaults.isEmpty && defaults.allSatisfy { $0.kind == .screen || $0.kind == .speaker })
+            precondition(project.lanes.filter { $0.kind == .cameras }.count == 2)
+            selection.layout = .grid
+            selection.height = 720
+            selection.fps = 15
+            selection.enabled = Set(project.lanes.filter { !$0.intervals.isEmpty }.prefix(4).map(\.id))
+            precondition(selection.enabled.count == 4)
+            let movie = try await MovieComposition.build(project, selection)
+            let output = MovieExport.destination(for: latest)
+            try await MovieExport.save(movie, to: output) { _ in }
+            let assembled = try await Media(output)
+            precondition(assembled.tracks.count == 1 && abs(assembled.duration - project.media.duration) < 0.12)
+            let frame = try await AVAssetImageGenerator(asset: assembled.asset).image(at: .zero)
+            precondition(frame.image.width == 1280 && frame.image.height == 720)
+            print("PASS Jitsi capture → journal → four-source MP4 with audio")
             print("PASS per-file Jitsi metadata, track labels, role and excluded credentials")
             let media = try await Media(url)
             let labels = media.tracks.map { media.label(for: $0) }

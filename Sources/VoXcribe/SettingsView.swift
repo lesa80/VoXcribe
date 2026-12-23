@@ -67,18 +67,7 @@ struct SettingsView: View {
           ).contentShape(Rectangle())
         }.buttonStyle(.plain)
       }
-      Spacer()
-      HStack(spacing: 8) {
-        Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36)
-        VStack(alignment: .leading, spacing: 2) {
-          Text("VoXcribe").font(.headline)
-          Text(
-            "Версия "
-              + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-                ?? "")
-          ).font(.caption).foregroundStyle(.secondary)
-        }
-      }.padding(.horizontal, 6)
+      AppFooter().padding(.horizontal, 6)
     }.padding(.horizontal, 12).padding(.vertical, 18).frame(width: 198)
       .background(
         LinearGradient(
@@ -135,12 +124,7 @@ struct SettingsView: View {
                   ? "Подтвердите настройки сайта в форме" : "Изменения сохраняются сразу")
             }
             Spacer()
-            if !wide,
-              let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-                as? String
-            {
-              Text("VoXcribe " + version)
-            }
+            if !wide { Text(AppFooter.title) }
           }.foregroundStyle(.secondary).font(.caption)
         }.padding(.horizontal, margin).padding(.top, 16).padding(.bottom, 14)
           .frame(maxWidth: 950).frame(maxWidth: .infinity)

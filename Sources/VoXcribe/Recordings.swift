@@ -11,11 +11,30 @@ struct Clip: Identifiable {
   var name: String { id.deletingPathExtension().lastPathComponent }
   var ext: String { id.pathExtension.uppercased() }
   var date: Date
+  var fileSize: Int?
   var seconds = 0.0
   var source = "Файл"
   var missing = false
   var done = false
   var time: String { date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)) }
+  // A recording's file is created at export, sometimes hours after recording began.
+  var mergeTime: String {
+    let stamp = String(name.prefix(19))
+    if name.dropFirst(19).first == " ", let start = Self.filenameTime.date(from: stamp),
+      Self.filenameTime.string(from: start) == stamp {
+      return "Начало " + Self.displayTime.string(from: start)
+    }
+    return "Файл создан " + Self.displayTime.string(from: date)
+  }
+
+  private static let filenameTime = formatter("yyyy-MM-dd HH-mm-ss")
+  private static let displayTime = formatter("dd.MM.yyyy 'в' HH:mm:ss")
+  private static func formatter(_ pattern: String) -> DateFormatter {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = pattern
+    return formatter
+  }
   var day: String {
     if Calendar.current.isDateInToday(date) { return "Сегодня" }
     if Calendar.current.isDateInYesterday(date) { return "Вчера" }
@@ -58,7 +77,10 @@ struct Clip: Identifiable {
   @Published var search = false
   @Published private(set) var processing: ProcessingTime?
   @Published var merging = false
-  @Published var confirm = false
+  @Published var confirm = false {
+    didSet { if confirm { cleanupAfterMerge = false } }
+  }
+  @Published var cleanupAfterMerge = false
   @Published var problem: String?
   @Published var playing: URL?
   let playhead = TranscriptPlayhead()
@@ -67,18 +89,58 @@ struct Clip: Identifiable {
   private var playbackStatus: NSKeyValueObservation?
   private var observer: NSObjectProtocol?
   private var errorObserver: NSObjectProtocol?
+  let movieJob = MovieJob()
+  @Published var videoFor: URL?
+  @Published var movieEditor: MovieEditor?
+  private var movieChoices = [URL: MoviePreset]()
+
+  func checkVideo(_ file: URL?) async {
+    if let editor = movieEditor, editor.url == file { return }
+    closeMovie()
+    videoFor = nil
+    guard let file, file.pathExtension.lowercased() == "m4a" else { return }
+    let linked = texts[file.path]?.contains { $0.hasSuffix(".jitsi.mp4") } == true
+    if linked {
+      videoFor = file
+    } else {
+      let found = await Task.detached(priority: .utility) { MovieProject.hasVideo(file) }.value
+      if found && !Task.isCancelled { videoFor = file }
+    }
+  }
+
+  func showMovie(_ file: URL) {
+    guard videoFor == file, editing?.saving != true else { return }
+    stopPlayback()
+    editing?.stop()
+    let editor = MovieEditor(url: file, restoring: movieChoices[file])
+    editor.playback.beforePlay = { [weak self] in self?.stopPlayback() }
+    editor.changed = { [weak self] choice in self?.movieChoices[file] = choice }
+    movieEditor = editor
+  }
+
+  func closeMovie() {
+    movieEditor?.playback.pause()
+    movieEditor = nil
+  }
+
+  func hasAudioEdits(_ file: URL) -> Bool {
+    guard let editor = editing?.clip.id == file ? editing : drafts[file] else { return false }
+    return !editor.history.isEmpty || !editor.omitted.isEmpty || editor.includeMix != editor.audio?.meetingMix
+  }
   @Published var exporting = false
   @Published var editing: EditSession?
   @Published var includeArtifacts = false
   private var drafts: [URL: EditSession] = [:]
   func hideAudio() {
+    closeMovie()
     guard let editor = editing, !editor.saving else { return }
     editor.stop()
-    if !editor.history.isEmpty { drafts[editor.clip.id] = editor }
+    if hasAudioEdits(editor.clip.id) { drafts[editor.clip.id] = editor }
     editing = nil
   }
 
   func edit(_ clip: Clip) {
+    closeMovie()
     guard editing?.saving != true, !deleting else { return }
     stopPlayback()
     if editing?.clip.id == clip.id { return }
@@ -118,7 +180,7 @@ struct Clip: Identifiable {
       let file = URL(fileURLWithPath: path)
       guard unique.insert(file).inserted else { return nil }
       metadata[file] = info
-      return Clip(id: file, date: info?.date ?? Date(), seconds: info?.seconds ?? 0,
+      return Clip(id: file, date: info?.date ?? Date(), fileSize: info?.size, seconds: info?.seconds ?? 0,
         source: info?.source ?? "Файл", done: texts[path]?.contains { $0.lowercased().hasSuffix(".txt") } == true)
     }
     selection = Array(clips.prefix(1).map(\.id))
@@ -145,6 +207,7 @@ struct Clip: Identifiable {
           metadata[file] = info
           index?.update(file.path, info)
           clip.date = info.date
+          clip.fileSize = info.size
           clip.seconds = info.seconds
           clip.source = info.source
         }
@@ -239,25 +302,42 @@ struct Clip: Identifiable {
       selection = [selection.first ?? restore?.id ?? clips.first?.id].compactMap { $0 }
     }
   }
-  func requestTrash(_ urls: [URL], job: Transcription) {
+  func requestTrash(_ urls: [URL], job: Transcription, merged: RecordingTrash.File? = nil) {
     guard !urls.isEmpty, !merging, !deleting, !exporting else { return }
     guard job.allowsRemoval(urls) else {
       problem = "Сначала завершите транскрибацию или сохраните готовый текст."
       return
     }
-    includeArtifacts = false
-    do { pendingTrash = try RecordingTrash(urls, history: texts) } catch {
+    guard !movieJob.uses(urls) else {
+      problem = "Дождитесь завершения сборки видео или отмените её."
+      return
+    }
+    includeArtifacts = merged != nil
+    do { pendingTrash = try RecordingTrash(urls, history: texts, merged: merged) } catch {
       problem = error.localizedDescription + " Недоступную запись можно убрать из списка."
     }
   }
 
   func trash(_ plan: RecordingTrash, includeArtifacts: Bool, job: Transcription) async {
-    guard pendingTrash?.id == plan.id, !merging, !deleting else { return }
+    guard pendingTrash?.id == plan.id, !merging, !deleting, !exporting else { return }
     let urls = plan.sources.map(\.id)
     pendingTrash = nil
     guard job.allowsRemoval(urls) else {
       problem = "Сначала завершите транскрибацию или сохраните готовый текст."
       return
+    }
+    guard !movieJob.uses(urls + (includeArtifacts ? plan.artifacts.map(\.id) : [])) else {
+      problem = "Эти файлы используются для сборки видео. Дождитесь завершения или отмените сборку."
+      return
+    }
+    if includeArtifacts {
+      // A new transcript or another owner may have appeared while the sheet was open.
+      guard let current = try? RecordingTrash(urls, history: texts),
+        current.artifacts == plan.artifacts
+      else {
+        problem = "Состав связанных файлов изменился. Повторите выбор."
+        return
+      }
     }
     processing = ProcessingTime()
     deleting = true
@@ -283,6 +363,8 @@ struct Clip: Identifiable {
     }
   }
   func forget(_ urls: [URL]) {
+    if let editor = movieEditor, urls.contains(editor.url) { closeMovie() }
+    for url in urls { movieChoices[url] = nil }
     if let editor = editing, urls.contains(editor.clip.id) {
       editor.stop()
       editing = nil
@@ -299,6 +381,7 @@ struct Clip: Identifiable {
     persist(remove: urls.map(\.path))
   }
   func stopPlayback() {
+    movieEditor?.playback.pause()
     playbackStatus = nil
     if let periodic { player?.removeTimeObserver(periodic) }
     periodic = nil
@@ -317,6 +400,7 @@ struct Clip: Identifiable {
     if playing != nil { player?.rate = speed }
   }
   func seek(_ url: URL, to seconds: Double, play: Bool = false) {
+    if play { movieEditor?.playback.pause() }
     guard let player, let item = player.currentItem, (item.asset as? AVURLAsset)?.url == url else {
       startPlayer(url, from: seconds, play: play)
       return
@@ -331,6 +415,7 @@ struct Clip: Identifiable {
       seek(url, to: seconds, play: true)
       return
     }
+    movieEditor?.playback.pause()
     editing?.stop()
     if seconds == nil, let player, player.currentItem != nil,
       let asset = player.currentItem?.asset as? AVURLAsset,
@@ -401,21 +486,37 @@ struct Clip: Identifiable {
       }
     }
   }
-  func combine(in directory: URL) {
+  func combine(in directory: URL, job: Transcription) {
     let inputs = selection
-    guard !merging, !deleting, inputs.count > 1 else { return }
+    guard !merging, !deleting, !exporting, inputs.count > 1 else { return }
+    let cleanup = cleanupAfterMerge
     processing = ProcessingTime()
     merging = true
     Task {
-      defer {
+      let result: URL
+      let originals = cleanup ? (try? inputs.map(RecordingTrash.File.init)) : nil
+      do {
+        // The exporter verifies track count and duration before publishing the M4A.
+        result = try await Merge.save(inputs, in: directory)
+      } catch {
         processing = nil
         merging = false
+        problem = error.localizedDescription
+        return
       }
+      multi = false
+      add(result)
+      processing = nil
+      merging = false
+      guard cleanup else { return }
       do {
-        let result = try await Merge.save(inputs, in: directory)
-        multi = false
-        add(result)
-      } catch { problem = error.localizedDescription }
+        guard let originals else { throw Failure("Не удалось проверить исходники.") }
+        try originals.forEach { try $0.validate() }
+        let merged = try RecordingTrash.File(result)
+        requestTrash(inputs, job: job, merged: merged)
+      } catch {
+        problem = "Запись объединена. Исходники оставлены на месте. " + error.localizedDescription
+      }
     }
   }
 }

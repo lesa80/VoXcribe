@@ -75,6 +75,29 @@ enum EditingTest {
       [source, copy],
       history: [source.path: [a.path, b.path, journal.path], copy.path: [note.path, keep.path], "/other": [note.path]])
     guard plan.artifacts.count == 4 else { throw Failure("Учитываются чужие файлы") }
+    let merged = try await Merge.save([source, copy], in: dir)
+    let video = dir.appendingPathComponent("Камера.jitsi.mp4")
+    try Data("video".utf8).write(to: video)
+    let cleanup = try RecordingTrash([copy, source], history: [
+      source.path: [a.path, b.path, journal.path, video.path],
+      copy.path: [a.path, keep.path, note.path], "/other": [note.path]
+    ], merged: RecordingTrash.File(merged))
+    let groups = cleanup.groupedArtifacts()
+    guard cleanup.artifacts.count == 5, let first = groups[copy], let second = groups[source],
+      Set(first.map(\.id)) == [a, keep], Set(second.map(\.id)) == [b, journal, video],
+      first.filter(cleanup.isShared).map(\.id) == [a]
+    else { throw Failure("Группировка связанных файлов нарушена") }
+    var moved = [URL]()
+    let preview = await cleanup.move(includeArtifacts: true) { moved.append($0) }
+    guard preview.errors.isEmpty, preview.removed == [copy, source],
+      moved.count == 7, Set(moved) == [copy, source, a, b, keep, journal, video]
+    else { throw Failure("В Корзину попадает лишний файл или пропущен исходник") }
+    try Data("changed".utf8).write(to: merged)
+    moved.removeAll()
+    let refused = await cleanup.move(includeArtifacts: true) { moved.append($0) }
+    guard moved.isEmpty, !refused.errors.isEmpty else {
+      throw Failure("Исходники нельзя удалять после замены результата")
+    }
     let bin = dir.appendingPathComponent("Тестовая корзина")
     try fm.createDirectory(at: bin, withIntermediateDirectories: false)
     let result = await plan.move(includeArtifacts: true) { file in

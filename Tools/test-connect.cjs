@@ -4,6 +4,7 @@ const { chromium }=require('playwright-core')
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict')
 
 const fixture=process.env.VX_FIXTURE
+const testTab=!!fixture && process.env.VX_TEST_TAB==='1'
 const folder=fixture?path.join(fixture,'Connect/VoXcribe Connect'):path.resolve(__dirname,'../Browser/Chrome')
 const id=require('crypto').createHash('sha256').update(Buffer.from(require(folder+'/manifest.json').key,'base64')).digest('hex').slice(0,32).replace(/./g,x=>String.fromCharCode(97+parseInt(x,16)))
 assert.equal(id,'mhimmafgmladelmookcmbnjcpcbeaehk')
@@ -38,8 +39,10 @@ const name='app.voxcribe.connect'
 fs.writeFileSync(root+'/NativeMessagingHosts/'+name+'.json',JSON.stringify({name,description:'Test',type:'stdio',path:helper,allowed_origins:['chrome-extension://'+id+'/']}))
 if(fixture)fs.copyFileSync(path.join(fixture,'NativeMessagingHosts',name+'.json'),path.join(root,'NativeMessagingHosts',name+'.json'))
 async function run(){
-  const context=await chromium.launchPersistentContext(root,{channel:'chromium',headless:true,
-    args:['--disable-extensions-except='+folder,'--load-extension='+folder,'--autoplay-policy=no-user-gesture-required','--mute-audio']})
+  const args=['--disable-extensions-except='+folder,'--load-extension='+folder,'--autoplay-policy=no-user-gesture-required','--mute-audio']
+  // Test permission is confined to this fresh Chromium profile and synthetic meeting.
+  if(testTab) args.push('--allowlisted-extension-id='+id)
+  const context=await chromium.launchPersistentContext(root,{channel:'chromium',headless:true,args})
   try {
     const manifest=require(folder+'/manifest.json')
     const pageHost=new URL(manifest.host_permissions[0]).host
@@ -60,6 +63,7 @@ async function run(){
       await popup.waitForFunction(()=>document.getElementById('app').classList.contains('online'))
       assert(await popup.locator('#record').isDisabled())
     }
+    if(testTab) await page.bringToFront()
     await page.goto('https://'+pageHost+'/test')
     const frame=page.frames().find(f=>new URL(f.url()).host===server)
     if (!fixture) {
@@ -143,27 +147,44 @@ async function run(){
         !document.getElementById('record').classList.contains('stop'))
       await popup.locator('#record').click()
       await popup.waitForFunction(()=>document.getElementById('record').classList.contains('stop'))
-      // An extension page opened by the test is not an invocation of the toolbar action.
-      // Chrome denies tabCapture, but the other selected video and audio must continue.
       const worker=context.serviceWorkers()[0]
-      const denied=async()=>{
-        for (let i=0;i<50 && !await worker.evaluate(()=>current?.tabIssue==='access');i++) {
-          await page.waitForTimeout(50)
+      if(testTab) {
+        await page.bringToFront()
+        await page.waitForTimeout(1000)
+        await frame.evaluate(()=>{window.dominant='Ivan'})
+        await page.waitForTimeout(1100)
+        // Start on a still slide, then verify a later frame from the moving page.
+        await page.evaluate(()=>{
+          const clock=document.createElement('div')
+          document.body.append(clock)
+          setInterval(()=>clock.textContent=String(performance.now()),100)
+        })
+        await page.waitForTimeout(8200)
+        assert(await worker.evaluate(()=>!!current?.tabSize && !current.tabIssue && current.capturing))
+        assert((await popup.locator('#tabStatus').textContent()).includes('Идёт запись вкладки'))
+        console.log('PASS tab capture beyond startup timeout with a stale performance origin')
+      } else {
+        // An extension page opened by the test is not an invocation of the toolbar action.
+        // Chrome denies tabCapture, but the other selected video and audio must continue.
+        const denied=async()=>{
+          for (let i=0;i<50 && !await worker.evaluate(()=>current?.tabIssue==='access');i++) {
+            await page.waitForTimeout(50)
+          }
+          assert(await worker.evaluate(()=>current.tabIssue==='access' && !current.session && !!current.token))
         }
-        assert(await worker.evaluate(()=>current.tabIssue==='access' && !current.session && !!current.token))
+        await denied()
+        await popup.locator('#pause').click()
+        await popup.waitForFunction(()=>document.getElementById('pause').textContent==='Продолжить')
+        assert(await worker.evaluate(()=>!current.token && !current.session && !current.tabIssue))
+        await popup.locator('#pause').click()
+        await popup.waitForFunction(()=>document.getElementById('pause').textContent==='Пауза')
+        await denied()
+        console.log('PASS tab capture attempted at start and resume, no access without user action')
+        await page.waitForTimeout(1000)
+        await frame.evaluate(()=>{window.dominant='Ivan'})
+        await page.waitForTimeout(1300)
+        assert((await popup.locator('#tabStatus').textContent()).includes('значок'))
       }
-      await denied()
-      await popup.locator('#pause').click()
-      await popup.waitForFunction(()=>document.getElementById('pause').textContent==='Продолжить')
-      assert(await worker.evaluate(()=>!current.token && !current.session && !current.tabIssue))
-      await popup.locator('#pause').click()
-      await popup.waitForFunction(()=>document.getElementById('pause').textContent==='Пауза')
-      await denied()
-      console.log('PASS tab capture attempted at start and resume, no access without user action')
-      await page.waitForTimeout(1000)
-      await frame.evaluate(()=>{window.dominant='Ivan'})
-      await page.waitForTimeout(1300)
-      assert((await popup.locator('#tabStatus').textContent()).includes('значок'))
     } else await page.waitForTimeout(3400)
     await frame.evaluate(()=>{a.muted=true})
     await page.waitForTimeout(850)

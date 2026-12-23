@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 w=$(mktemp -d)
 trap 'rm -rf "$w"' EXIT
 echo "$w"
-swiftc Sources/VoXcribe/{SettingsMigration,Media,Transcript,TranscriptDocument,ModelPaths,Recorder,RecordingFolder,Waveform,Writer,GigaAM,Silero,SpeechGate,AutoRecording,AppFilter,Merge,RecordingTrash,TrackEditing,WorkspaceLayout}.swift Tools/AudioTest.swift Tools/TranscriptTest.swift Tools/EditingTest.swift Tools/MeetingTest.swift -o "$w/audio-test"
+swiftc Sources/VoXcribe/{SettingsMigration,Media,Transcript,TranscriptDocument,ModelPaths,Recorder,RecordingFolder,Waveform,Writer,GigaAM,Silero,SpeechGate,AutoRecording,AppFilter,Merge,RecordingTrash,VideoSource,MovieProject,MovieComposition,MovieExport,TrackEditing,WorkspaceLayout}.swift Tools/AudioTest.swift Tools/TranscriptTest.swift Tools/EditingTest.swift Tools/MeetingTest.swift Tools/MovieTest.swift -o "$w/audio-test"
 "$w/audio-test" "$w" --configure
 "$w/audio-test" "$w"
 if [[ "${1:-}" == --synthetic ]]; then

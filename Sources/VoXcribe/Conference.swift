@@ -80,11 +80,29 @@ struct MeetingMeter {
       if !options.available && room != nil && !recording { clearMeeting() }
       if options.automatic && !oldValue.automatic {
         blockedAfterError = nil
+        skipAutoStart = false
         maybeStart()
       }
       owner?.objectWillChange.send()
     }
   }
+  // Keep this preference separate from the meeting options stored in recording journals.
+  @Published private(set) var ignoringJitsi = UserDefaults.standard.bool(forKey: "ignoreJitsi")
+  var followsJitsi: Bool {
+    get { !ignoringJitsi }
+    set { setIgnoringJitsi(!newValue) }
+  }
+  private var acceptsMeetings: Bool { options.available && followsJitsi }
+
+  func setIgnoringJitsi(_ ignore: Bool) {
+    guard !recording, ignore != ignoringJitsi else { return }
+    ignoringJitsi = ignore
+    UserDefaults.standard.set(ignore, forKey: "ignoreJitsi")
+    configureLaunch()
+    if ignore && room != nil { clearMeeting() }
+    owner?.objectWillChange.send()
+  }
+
   @Published var choosingVideo = false
   @Published var video = VideoOptions.restored() {
     didSet { UserDefaults.standard.set(try? JSONEncoder().encode(video), forKey: "jitsiVideo") }
@@ -94,7 +112,7 @@ struct MeetingMeter {
   var tabLive: Bool { !tabSize.isEmpty }
   @Published private(set) var videoCount = 0
   private var finishing = [String: MeetingVideo]()
-  private static let videoVersion = "1.4.0"
+  private static let videoVersion = "1.4.1"
   var needsVideoUpdate: Bool {
     outdated || (!version.isEmpty && version.compare(Conference.videoVersion, options: .numeric) == .orderedAscending)
   }
@@ -124,6 +142,8 @@ struct MeetingMeter {
   private(set) var meters = [String: MeetingMeter]()
   private var sessionToken = ""
   private var blockedAfterError: String?
+  // Chrome refreshes the roster continuously. A refusal applies to the entire visit.
+  @Published private(set) var skipAutoStart = false
   private var lastRoom = 0.0
   private var joinedAt = Date()
   private var details = JitsiRoom()
@@ -156,7 +176,7 @@ struct MeetingMeter {
   private(set) var maxBatch = 0
   var canStart: Bool {
     guard let owner else { return false }
-    return options.available && connected && !recording && owner.phase == .idle
+    return acceptsMeetings && connected && !recording && owner.phase == .idle
       && !owner.asking && owner.pendingAutoStop == nil
   }
   var connected: Bool { room != nil && !lost }
@@ -166,9 +186,12 @@ struct MeetingMeter {
   var count: Int { people.filter { $0.available && (!$0.local || options.own) }.count }
   var status: String {
     if !options.available { return "Интеграция выключена" }
+    if ignoringJitsi { return "Встречи игнорируются" }
     if lost { return backupLive ? "Нет связи · пишется резерв" : "Нет связи с Jitsi" }
     if connected {
       if owner?.pendingAutoStop != nil { return "Подтвердите остановку в VoXcribe" }
+      if !recording && skipAutoStart { return "Автозапуск пропущен" }
+      if owner?.meetingOffer != nil { return "Выберите режим в VoXcribe" }
       if !recording && !canStart { return "Дождитесь завершения записи" }
       return "В комнате · участников: \(people.count)"
     }
@@ -211,7 +234,7 @@ struct MeetingMeter {
   }
   func configureLaunch() {
     guard prepared else { return }
-    if options.launch && options.available {
+    if options.launch && acceptsMeetings {
       do { try Data().write(to: ConnectInstaller.launch, options: .atomic) } catch {
         message = error.localizedDescription
       }
@@ -277,6 +300,10 @@ struct MeetingMeter {
     owner?.showingSettings = true
   }
   func setAuto(_ on: Bool) { options.automatic = on }
+  func keepOrdinaryRecording() {
+    skipAutoStart = true
+    owner?.objectWillChange.send()
+  }
   func showStreams() {
     guard let owner, room != nil, owner.meetingContext, !owner.busy else { return }
     owner.transcription.showLive()
@@ -284,6 +311,7 @@ struct MeetingMeter {
   }
   func warn(_ text: String) { if warning != text { warning = text } }
   func begin(_ rec: Recorder) throws {
+    skipAutoStart = false
     slots.removeAll()
     labels.removeAll()
     meters.removeAll()
@@ -364,6 +392,7 @@ struct MeetingMeter {
     details = JitsiRoom()
     rawPeople = []
     blockedAfterError = nil
+    skipAutoStart = false
     labelsByID = [:]
     sourceNames = [:]
     expanded.removeAll()
@@ -374,7 +403,7 @@ struct MeetingMeter {
     owner?.objectWillChange.send()
   }
   private func maybeStart() {
-    guard options.automatic, blockedAfterError != room else { return }
+    guard options.automatic, !skipAutoStart, blockedAfterError != room else { return }
     start()
   }
   private func tick() {
@@ -482,7 +511,7 @@ struct MeetingMeter {
     }
   }
   private func update(_ event: BrowserEvent) throws {
-    guard options.available, !site.host.isEmpty, let id = event.meeting, UUID(uuidString: id) != nil,
+    guard acceptsMeetings, !site.host.isEmpty, let id = event.meeting, UUID(uuidString: id) != nil,
       let items = event.people, items.count <= 128, let owner
     else { return }
     let fresh = room != id
@@ -592,7 +621,7 @@ struct MeetingMeter {
       reply["state"] = state
       reply["status"] = recording ? owner.status : status
       reply["seconds"] = Int(owner.elapsed)
-      reply["armed"] = options.available
+      reply["armed"] = acceptsMeetings
       reply["canStart"] = canStart
       reply["title"] = connected ? recordingTitle : ""
       reply["meeting"] = connected
@@ -607,7 +636,7 @@ struct MeetingMeter {
           reply["tabSize"] = snapshot.tabSize
         }
       }
-      if event.meeting == room && options.available && recording && connected { reply["token"] = sessionToken }
+      if event.meeting == room && acceptsMeetings && recording && connected { reply["token"] = sessionToken }
     }
     return (try? JSONSerialization.data(withJSONObject: reply)) ?? Data("{}".utf8)
   }
