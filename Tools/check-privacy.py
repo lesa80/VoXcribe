@@ -30,10 +30,23 @@ icons = {"Branding/VoXcribe.icns", "Browser/Chrome/icon16.png", "Browser/Chrome/
          "Browser/Chrome/icon48.png", "Browser/Chrome/icon128.png"}
 # Pin synthetic README screenshots by path and content, including historical versions.
 readme_images = {
-    "images/chat.png": {"621663c8970789ed307dc37320eb4de1affa854b9b1961ff3302144ca287730e"},
-    "images/jitsi.png": {"bde9aff1bfd2ca2948c5b7dfeed90b498a606e56e67f45c77a3d283a07d349be"},
-    "images/text.png": {"c759dca958c33a5c43f2babcc26915b3b6a284948e66a06a845d0b1294ee2829"},
-    "images/workspace.png": {"4353c509d8a9d417fb0c953fbe7639fa3fdc7c22a8110761611c7a685f676a34"},
+    "images/video.png": {"0a208428a7058bd20d21544a86c3ec17650e878147ca69c5254bfb6666fc7583"},
+    "images/chat.png": {
+        "621663c8970789ed307dc37320eb4de1affa854b9b1961ff3302144ca287730e",
+        "c9cf6cd1faf6de74d40876283d046723cc4df8d0fd9c0b94ca3314bade67b359",
+    },
+    "images/jitsi.png": {
+        "bde9aff1bfd2ca2948c5b7dfeed90b498a606e56e67f45c77a3d283a07d349be",
+        "3a391baf93788d06b0d08d0e6080bf2a706ba4608d19854b59db465a45e00285",
+    },
+    "images/text.png": {
+        "c759dca958c33a5c43f2babcc26915b3b6a284948e66a06a845d0b1294ee2829",
+        "6117c0732b1f72aa4b777e222b1172765adc09927bda36eed9ed9abd4d7cac9d",
+    },
+    "images/workspace.png": {
+        "4353c509d8a9d417fb0c953fbe7639fa3fdc7c22a8110761611c7a685f676a34",
+        "a042a4d90aa775c87c39927023867b1c81d22a1bffeef0488e80f47d8a8b5d37",
+    },
 }
 artifact = re.compile(
     r"(?i)(?:^|/)(?:Screenshots|Benchmarks|__pycache__|DerivedData|Preview|Assets|dist|\.build|\.swiftpm|node_modules|Models|Recordings|[^/]+\.(?:app|mlmodelc|mlpackage|dSYM))(?:/|$)|"
