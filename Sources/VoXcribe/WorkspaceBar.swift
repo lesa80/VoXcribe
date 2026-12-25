@@ -23,7 +23,7 @@ struct WorkspaceBar: View {
       if editor {
         Button { job.backToList() } label: {
           Label("К проекту", systemImage: "chevron.left")
-        }.actionStyle().disabled(files.exporting || files.editing?.saving == true)
+        }.actionStyle().disabled(!job.canReturnToProject).help("К проекту (Esc)")
       } else {
         Text(files.multi ? "Выбор проектов" : files.showingLive ? "Текущая запись" : "Обзор проекта")
           .font(.headline)
@@ -50,7 +50,7 @@ struct WorkspaceBar: View {
       Button { tasks.toggle() } label: {
         Label(count > 0 ? "Задачи · \(count)" : "Задачи",
           systemImage: movie.problem != nil ? "exclamationmark.triangle" : "checklist")
-      }.actionStyle().popover(isPresented: $tasks, arrowEdge: .bottom) {
+      }.actionStyle().workspacePopover(isPresented: $tasks, arrowEdge: .bottom) {
         VStack(alignment: .leading, spacing: 12) {
           HStack {
             Text("Фоновые задачи").font(.title2.bold())

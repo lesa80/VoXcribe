@@ -159,8 +159,6 @@ struct TranscriptView: View {
           maxWidth: .infinity, maxHeight: .infinity)
       }
       transcript
-    }.sheet(item:$job.launch) { launch in
-      if let media = job.media { LanguageSheet(job:job,media:media,launch:launch) }
     }.sheet(isPresented:Binding(get:{job.details != nil},set:{if !$0 { job.details = nil }})) {
       VStack(alignment:.leading) {
         ScrollView { if let origin = job.details { LanguageDetails(origin:origin) } }
@@ -326,10 +324,10 @@ private struct TranscriptInspector: View {
         }
         Divider()
         Text("Из этой версии").font(.headline)
-        Button { job.processText(LanguageLaunch(false)) } label: {
+        Button { job.processText(media, normalize: false) } label: {
           Label("Создать документ…", systemImage: "doc.badge.plus").frame(maxWidth: .infinity)
         }.actionStyle(.blue)
-        Button { job.processText(LanguageLaunch(true)) } label: {
+        Button { job.processText(media, normalize: true) } label: {
           Label("Нормализовать…", systemImage: "sparkles").frame(maxWidth: .infinity)
         }.actionStyle()
         if files.videoFor == media.url, let path = job.resultURL {
@@ -340,7 +338,7 @@ private struct TranscriptInspector: View {
             Label("Использовать в видео", systemImage: "video").frame(maxWidth: .infinity)
           }.actionStyle().disabled(job.modified || job.reply != nil)
         }
-        if !drafts.isEmpty { NormalizationShelf(job: job, drafts: drafts) }
+        if !drafts.isEmpty { NormalizationShelf(job: job, drafts: drafts, media: media) }
         Divider()
         Button("Распознать заново…") { job.open(media.url) }
           .actionStyle().disabled(job.modified || job.reply != nil)

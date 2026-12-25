@@ -45,7 +45,7 @@
         }
         const people=d.people.map(p=>({role:clean(p.role,32),id:String(p.id).slice(0,128),name:String(p.name).slice(0,96),
           available:!!p.available,muted:!!p.muted}))
-        port.postMessage({type:'room',meeting,metadata,people,videoIssue:String(d.videoIssue||'').slice(0,16),backend:String(d.backend).slice(0,24),issue:String(d.issue).slice(0,24)})
+        port.postMessage({type:'room',meeting,metadata,people,videoIssue:String(d.videoIssue||'').slice(0,48),backend:String(d.backend).slice(0,24),issue:String(d.issue).slice(0,24)})
       } else if (port && meeting===d.meeting) {
         if (d.type==='pcm' && token && d.token===token && pending<128 &&
             typeof d.pcm==='string' && d.pcm.length===5464 && Number.isFinite(d.time) &&
@@ -59,6 +59,7 @@
              Number.isFinite(d.time) && [d.seq,d.part,d.width,d.height].every(Number.isSafeInteger)))) {
           videoPending++
           port.postMessage({type:'video',meeting,token,kind:d.kind,id:d.id,stream:d.stream,
+            generation:Number.isSafeInteger(d.generation)?d.generation:0,
             done:d.done===true,bytes:d.done?undefined:d.bytes,seq:Number(d.seq)||0,time:Number(d.time)||0,
             part:Number(d.part)||0,width:Number(d.width)||0,height:Number(d.height)||0,
             key:!!d.key,last:!!d.last,avcc:typeof d.avcc==='string'?d.avcc.slice(0,4096):undefined})

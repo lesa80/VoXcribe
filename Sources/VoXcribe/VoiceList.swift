@@ -22,7 +22,7 @@ struct VoicePopover: View {
   var body: some View {
     Button { open.toggle() } label: {
       Label("Дорожки и участники", systemImage: "sidebar.left")
-    }.actionStyle().popover(isPresented: $open) {
+    }.actionStyle().workspacePopover(isPresented: $open) {
       VoiceList(doc: doc, media: media, files: files, focus: focus, editing: editing, onJump: { open = false })
         .frame(width: 285, height: min(420, CGFloat(doc.voices.count) * 84 + 46)).padding(12)
     }

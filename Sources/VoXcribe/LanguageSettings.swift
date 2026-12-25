@@ -34,6 +34,13 @@ struct DictionaryChecks: View {
 
 // One in-memory draft per section. Switching sections never reloads a field being edited.
 @MainActor final class LanguageEdits: ObservableObject {
+  @Published var expanded = false
+  func collapseEditor() -> Bool {
+    guard expanded else { return false }
+    expanded = false
+    return true
+  }
+
   @Published var profile: LanguageProfile {
     didSet {
       if profile.id != oldValue.id || profile.address != oldValue.address || profile.token != oldValue.token {
@@ -183,7 +190,6 @@ struct LanguageSettings: View {
   @ObservedObject var edits: LanguageEdits
   let tab: Int
   @ObservedObject private var store = LanguageStore.shared
-  @ViewState private var expanded = false
   @ViewState private var message = ""
   @ViewState private var failure = false
   @ViewState private var deleting = false
@@ -228,7 +234,7 @@ struct LanguageSettings: View {
               .frame(maxWidth: .infinity, alignment: .leading).padding(3).disabled(busy)
           }
           .task(id: edits.catalogueID) { await loadCatalogue() }
-        } else if expanded {
+        } else if edits.expanded {
           textArea(height: nil)
         } else if bounds.size.width >= 780 && bounds.size.height >= 440 {
           libraryHeader(false)
@@ -260,7 +266,7 @@ struct LanguageSettings: View {
         actions(narrow)
       }
     }.controlSize(.large)
-      .onDisappear { request?.cancel(); request = nil }
+      .onDisappear { request?.cancel(); request = nil; edits.expanded = false }
       .onReceive(edits.objectWillChange) { _ in
         if !message.isEmpty { message = "" }
       }
@@ -611,11 +617,11 @@ struct LanguageSettings: View {
         Text(label).font(.title3.bold())
         Spacer()
         Button {
-          expanded.toggle()
+          edits.expanded.toggle()
         } label: {
-          Label(expanded ? "Свернуть" : "Развернуть", systemImage: expanded
+          Label(edits.expanded ? "Свернуть" : "Развернуть", systemImage: edits.expanded
                 ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-        }.actionStyle().fixedSize()
+        }.actionStyle().fixedSize().keyboardShortcut(edits.expanded ? .cancelAction : nil)
       }
       Group {
         if isPrompt && prompt.builtIn {

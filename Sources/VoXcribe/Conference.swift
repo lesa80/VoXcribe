@@ -46,7 +46,7 @@ struct BrowserEvent: Decodable {
   var kind, stream, bytes, avcc, videoIssue: String?
   var key, last, done: Bool?
   var tabIssue: String?
-  var width, height, part: Int?
+  var width, height, part, generation: Int?
 }
 
 struct MeetingMeter {
@@ -105,14 +105,35 @@ struct MeetingMeter {
 
   @Published var choosingVideo = false
   @Published var video = VideoOptions.restored() {
-    didSet { UserDefaults.standard.set(try? JSONEncoder().encode(video), forKey: "jitsiVideo") }
+    didSet {
+      UserDefaults.standard.set(try? JSONEncoder().encode(video), forKey: "jitsiVideo")
+      guard recording, let capture = transport.video, oldValue.sources != video.sources else { return }
+      capture.select(video.sources)
+      if oldValue.sources.contains(.tab) != video.sources.contains(.tab) { tabProblem = "" }
+      encoderErrors.formIntersection(video.sources)
+      updateVideoStatus(capture.snapshot())
+      snapshot("video")
+    }
   }
   @Published private(set) var tabSize = ""
   @Published private(set) var tabProblem = ""
   var tabLive: Bool { !tabSize.isEmpty }
-  @Published private(set) var videoCount = 0
+  @Published private(set) var videoCounts = [VideoSource: Int]()
+  @Published private(set) var videoErrors = Set<VideoSource>()
+  private var encoderErrors = Set<VideoSource>()
+  var videoCount: Int { videoCounts.values.reduce(0, +) }
+
+  private func updateVideoStatus(_ status: MeetingVideo.Snapshot? = nil) {
+    let size = status?.tabSize ?? ""
+    let counts = status?.counts ?? [:]
+    let errors = (status?.errors ?? []).union(encoderErrors)
+    if tabSize != size { tabSize = size }
+    if videoCounts != counts { videoCounts = counts }
+    if videoErrors != errors { videoErrors = errors }
+  }
+
   private var finishing = [String: MeetingVideo]()
-  private static let videoVersion = "1.4.1"
+  private static let videoVersion = "1.5.0"
   var needsVideoUpdate: Bool {
     outdated || (!version.isEmpty && version.compare(Conference.videoVersion, options: .numeric) == .orderedAscending)
   }
@@ -321,7 +342,7 @@ struct MeetingMeter {
     startTime = 0
     if backup { labels[1] = MeetingLabel.backup }
     recording = true
-    if !video.sources.isEmpty, let room {
+    if let room {
       transport.setVideo(MeetingVideo(folder: rec.folder, site: site.key, room: room, options: video))
     }
     journal = JitsiJournal(sessionID: room ?? "", site: site.title, host: site.host,
@@ -343,8 +364,9 @@ struct MeetingMeter {
     journal.duration = rec.seconds
     journal.participantTracks = slots.compactMapValues { labels[$0] }
     if let video = transport.video {
-      journal.video = video.options
-      journal.videoClips = video.snapshot().clips
+      let status = video.snapshot()
+      if !status.options.sources.isEmpty { journal.video = status.options }
+      journal.videoClips = status.clips
       finishing[rec.folder.path] = video
     }
     try journal.write(to: rec.folder)
@@ -364,9 +386,9 @@ struct MeetingMeter {
     if !sessionToken.isEmpty { snapshot("pause") }
     transport.audio.route(nil)
     transport.video?.suspend()
-    tabSize = ""
     tabProblem = ""
-    videoCount = 0
+    encoderErrors.removeAll()
+    updateVideoStatus()
     sessionToken = ""
     backupLive = false
   }
@@ -418,9 +440,9 @@ struct MeetingMeter {
       lost = true
       snapshot("disconnected")
       transport.video?.suspend()
-      tabSize = ""
       tabProblem = ""
-      videoCount = 0
+      encoderErrors.removeAll()
+      updateVideoStatus()
       transport.audio.route(nil)
       owner?.objectWillChange.send()
     }
@@ -432,9 +454,7 @@ struct MeetingMeter {
     if recording {
       if let video = transport.video {
         let snapshot = video.snapshot()
-        let size = snapshot.tabSize ?? ""
-        if tabSize != size { tabSize = size }
-        if snapshot.count != videoCount { videoCount = snapshot.count }
+        updateVideoStatus(snapshot)
         if snapshot.failed { warn("Часть видеокадров потеряна. Проверьте свободное место и нагрузку.") }
       }
       let (updates, failure, batch) = transport.audio.snapshot()
@@ -549,7 +569,11 @@ struct MeetingMeter {
         }
         if tabProblem != problem { tabProblem = problem }
       }
-      if event.videoIssue?.isEmpty == false { warn("Не удалось закодировать один из видеопотоков.") }
+      if !sessionToken.isEmpty {
+        let issues = (event.videoIssue ?? "").split(separator: ",")
+        encoderErrors = Set(issues.compactMap { VideoSource(rawValue: String($0)) }).intersection(video.sources)
+        if !encoderErrors.isEmpty || issues.contains("video") { warn("Не удалось закодировать один из видеопотоков.") }
+      }
       try syncTracks(rec)
       snapshot(reconnected ? "reconnected" : "update")
     }
@@ -629,7 +653,7 @@ struct MeetingMeter {
       reply["own"] = options.own
       reply["backup"] = recording ? backupLive : backup
       if recording, connected, let video = transport.video {
-        reply["video"] = video.options.message
+        reply["video"] = video.message
         if event.type == "room", event.meeting == room {
           let snapshot = video.snapshot()
           reply["tabStream"] = snapshot.tabStream

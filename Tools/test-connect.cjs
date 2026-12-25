@@ -185,6 +185,13 @@ async function run(){
         await page.waitForTimeout(1300)
         assert((await popup.locator('#tabStatus').textContent()).includes('значок'))
       }
+      const token=await worker.evaluate(()=>current.token)
+      fs.writeFileSync(path.join(fixture,'toggle-video'),'')
+      const restored=path.join(fixture,'video-restored')
+      for(let i=0;i<120 && !fs.existsSync(restored);i++) await page.waitForTimeout(100)
+      assert(fs.existsSync(restored),'Live video sources did not return')
+      assert.equal(await worker.evaluate(()=>current.token),token)
+      console.log('PASS stable audio token after toggling video')
     } else await page.waitForTimeout(3400)
     await frame.evaluate(()=>{a.muted=true})
     await page.waitForTimeout(850)

@@ -8,6 +8,8 @@ struct SettingsView: View {
   @ObservedObject var transcription: Transcription
   @AppStorage("stopAfter") private var stopAfter = 30
   @AppStorage("settingsPage") private var page = 0
+  static let updatesPage = 7
+  let updates: GitHubUpdates
   let edits: LanguageEdits
   let recordingStatus: String?
   let close: () -> Void
@@ -64,10 +66,11 @@ struct SettingsView: View {
     Section("Подключения", "network", .blue, "Укажите адрес сервера и выберите модель для обработки текста."),
     Section("Промпты", "text.bubble.fill", .purple, "Инструкции для исправления расшифровки и создания документов."),
     Section("Словари", "character.book.closed.fill", .orange, "Подскажите модели правильное написание имён, сокращений и терминов."),
+    Section("Обновления", "arrow.down.circle.fill", .blue, "Новые версии VoXcribe и загрузка с GitHub.")
   ]
   private var current: Int { sections.indices.contains(page) ? page : 0 }
 
-  private let generalPages = [0, 1, 2, 3]
+  private let generalPages = [0, 1, 2, 3, Self.updatesPage]
   private let modelPages = [4, 5, 6]
 
   private func links(_ range: [Int]) -> some View {
@@ -121,7 +124,7 @@ struct SettingsView: View {
 
   var body: some View {
     GeometryReader { bounds in
-      let wide = bounds.size.width >= 744 && bounds.size.height >= 510
+      let wide = bounds.size.width >= 744 && bounds.size.height >= 540
       let margin: CGFloat = bounds.size.width < 520 ? 16 : 26
       let contentWidth = bounds.size.width - (wide ? 223 : 0) - 2 * margin
       HStack(spacing: 0) {
@@ -148,6 +151,7 @@ struct SettingsView: View {
                 case 1: automatic
                 case 2: recognition
                 case 3: ConnectSettings(meeting: meeting, columns: contentWidth >= 760).toggleStyle(.switch)
+                case Self.updatesPage: UpdateSettings(updates: updates)
                 default: recording
                 }
               }.frame(maxWidth: .infinity, alignment: .leading).padding(3)

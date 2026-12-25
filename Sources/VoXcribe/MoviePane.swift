@@ -189,7 +189,7 @@ struct MoviePane: View {
       Spacer(minLength: 0)
       Button { editor.choosingSound.toggle() } label: {
         Label(soundTitle(project, narrow: narrow), systemImage: "speaker.wave.2")
-      }.actionStyle().fixedSize().help("Выбрать звук для видео").popover(isPresented: $editor.choosingSound) {
+      }.actionStyle().fixedSize().help("Выбрать звук для видео").workspacePopover(isPresented: $editor.choosingSound) {
         MovieSound(editor: editor, project: project)
       }
     }.controlSize(narrow ? .small : .regular)
@@ -449,7 +449,7 @@ private struct MovieCompressionButton: View {
       }
     }.actionStyle().help("Настроить сжатие · " + summary + " · " + size)
       .accessibilityLabel("Настройки сжатия MP4, " + summary + ", " + size)
-      .popover(isPresented: $editor.choosingCompression) {
+      .workspacePopover(isPresented: $editor.choosingCompression) {
         MovieCompression(editor: editor, duration: duration)
       }
   }

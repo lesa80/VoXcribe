@@ -60,9 +60,14 @@ struct FileRow: View {
             m.select(clip)
           }
           Button(clip.done ? "Показать текст" : "Транскрибировать") {
+            guard job.applyReply() else { return }
             m.multi = false
             m.selection = [clip.id]
-            job.open(clip.id, existing: clip.done)
+            if clip.done {
+              job.activeReview = nil
+              m.projectSection = m.lastTranscript
+              openProject?()
+            } else { job.open(clip.id) }
           }
           if clip.done {
             Button("Распознать заново…") { job.open(clip.id) }
@@ -140,10 +145,7 @@ struct Library: View {
           TextField("Поиск по проектам", text: $m.query).textFieldStyle(.plain).font(
             .system(size: 15)
           ).focused($focus)
-          LibraryButton("Закрыть поиск", "xmark") {
-            m.query = ""
-            m.search = false
-          }
+          LibraryButton("Закрыть поиск (Esc)", "xmark") { m.closeSearch() }
         } else {
           Text("Проекты").lineLimit(1).font(.system(size: 20, weight: .bold))
           Text(String(m.clips.count + (active && !m.multi ? 1 : 0))).font(

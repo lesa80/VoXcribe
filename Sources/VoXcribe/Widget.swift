@@ -541,11 +541,11 @@ struct Widget: View {
   private var workspace: some View {
     GeometryReader { g in
       let layout = WorkspaceLayout(size: g.size, compact: state.hideLibrary, preferred: sidebarWidth)
-      let editor = !files.multi && (job.showing || files.editing != nil || files.movieEditor != nil)
+      let editor = job.inEditor
       if state.showingSettings, let edits = state.settingsEdits {
         SettingsView(
           meeting: state.conference, folder: state.recordingFolder, filter: state.appFilter,
-          transcription: job, edits: edits,
+          transcription: job, updates: state.updates, edits: edits,
           recordingStatus: (state.capturing || state.busy)
             ? state.status + " · " + clockText(state.elapsed) : nil
         ) { state.closeSettings() }
@@ -628,6 +628,9 @@ struct Widget: View {
       }
       return true
     }
+    .sheet(item: $job.launch) { launch in
+      LanguageSheet(job: job, launch: launch)
+    }
     // The library may disappear when a completed merge opens the editor.
     .sheet(item: $files.pendingTrash) { plan in
       TrashDialog(plan: plan, files: files, job: job)
@@ -636,7 +639,7 @@ struct Widget: View {
       "Записи",
       isPresented: Binding(get: { files.problem != nil }, set: { if !$0 { files.problem = nil } })
     ) {
-      Button("OK") { files.problem = nil }
+      Button("OK", role: .cancel) { files.problem = nil }
     } message: {
       Text(files.problem ?? "")
     }
@@ -651,7 +654,7 @@ struct Widget: View {
           }
         })
     ) {
-      Button("OK") {
+      Button("OK", role: .cancel) {
         state.problem = nil
         job.problem = nil
       }

@@ -7,6 +7,7 @@ import SwiftUI
   let notes: [[String]]
   @Published private(set) var draft: LanguageDraft
   @Published var issue = ""
+  @Published var editingRow: Int?
 
   init(draft: LanguageDraft, plan: LanguagePlan) {
     self.draft = draft
@@ -31,21 +32,27 @@ import SwiftUI
 }
 
 extension Transcription {
-  func openReview(_ draft: LanguageDraft) {
-    guard let media, draft.audio == media.url, !modified, reply == nil,
+  func presentReview(_ review: NormalizationReview) {
+    revealLanguageResult(for: review.draft.audio)
+    artifacts = false
+    if !showing { files.projectSection = .normalized }
+    activeReview = review
+  }
+
+  func openReview(_ draft: LanguageDraft, media: Media) {
+    guard !locked, draft.audio == media.url, applyReply(), !showing || !modified,
       let path = files.versions(media.url).first(where:{ $0.path == draft.origin.source })
       else { problem = "Сохраните текущие правки и проверьте доступность исходной версии."; return }
     do {
       let plan = try draft.restore(path:path,labels:media.tracks.map { media.label(for:$0) },duration:media.duration)
-      artifacts = false
-      activeReview = NormalizationReview(draft:draft,plan:plan)
+      presentReview(NormalizationReview(draft: draft, plan: plan))
       if languageWork?.draft?.id == draft.id { languageWork = nil }
     } catch { problem = error.localizedDescription }
   }
 
   func commitReview(_ review: NormalizationReview) {
     let draft = review.draft
-    guard activeReview === review, media?.url == draft.audio, !modified, reply == nil,
+    guard activeReview === review, files.current?.id == draft.audio, reply == nil, !showing || !modified,
       !files.deleting, files.pendingTrash == nil else { return }
     do {
       var folder = draft.audio.deletingLastPathComponent()
@@ -62,8 +69,12 @@ extension Transcription {
       let path = folder.appendingPathComponent("\(prefix) · \(suffix) · \(UUID().uuidString.prefix(8)).txt")
       try draft.accepting(review.plan).save(path)
       files.noteText(path,for:draft.audio,paired:true)
-      selectVersion(path)
-      guard resultURL == path else { return }
+      if showing {
+        selectVersion(path)
+        guard resultURL == path else { return }
+      } else {
+        files.rememberVersion(path, normalized: true)
+      }
       activeReview = nil
       do { try FileManager.default.removeItem(at:draft.file(in:LanguageLibrary.folder)) }
       catch { problem = "Версия сохранена. Не удалось удалить черновик. " + error.localizedDescription }
@@ -74,12 +85,9 @@ extension Transcription {
 struct NormalizationShelf: View {
   @ObservedObject var job: Transcription
   let drafts: [LanguageDraft]
-  var project = false
+  let media: Media
   private func open(_ draft: LanguageDraft) {
-    if project {
-      job.open(draft.audio, existing: true, version: URL(fileURLWithPath: draft.origin.source),
-               destination: .reviewDraft(draft), keepPlayback: true)
-    } else { job.openReview(draft) }
+    job.openReview(draft, media: media)
   }
   var body: some View {
     Group {
@@ -104,7 +112,7 @@ struct NormalizationShelf: View {
             }.fixedSize()
           }
         }.padding(10).background(Color.accentColor.opacity(0.08),in:RoundedRectangle(cornerRadius:12))
-          .disabled(job.modified || job.reply != nil)
+          .disabled((job.showing && job.modified) || job.reply != nil)
       }
     }
   }
@@ -146,7 +154,7 @@ struct NormalizationPane: View {
   }
   private var actions: some View {
     HStack(spacing:9) {
-      Button("Позже") { job.activeReview = nil }.actionStyle().help("Вернуться к расшифровке. Черновик сохранён.")
+      Button("Позже") { job.activeReview = nil }.actionStyle().help("Вернуться к расшифровке (Esc). Черновик сохранён.")
       Button { job.commitReview(review) } label: {
         Label(review.draft.originals.isEmpty ? "Принять все" : "Сохранить версию",systemImage:"checkmark")
       }.actionStyle(.accentColor).help("Сохранить весь результат новой версией. Исходная расшифровка останется без изменений.")
@@ -177,7 +185,7 @@ struct NormalizationPane: View {
             Divider()
           }
         }.padding(.horizontal,6).frame(maxWidth:920).frame(maxWidth:.infinity)
-      }.id(mode)
+      }.id(mode).onChange(of: mode) { _, _ in review.editingRow = nil }
       if width < 690 {
         Divider()
         HStack {
@@ -200,7 +208,7 @@ private struct NormalizationRow: View {
   let index: Int
   let result: Bool
   let play: () -> Void
-  @ViewState private var editing = false
+  private var editing: Bool { review.editingRow == index }
   var body: some View {
     let group = review.plan.groups[index]
     let kept = review.draft.originals.contains(group.id)
@@ -216,7 +224,7 @@ private struct NormalizationRow: View {
         if kept {
           Button("Вернуть правку") { review.update { $0.originals.remove(group.id) } }.actionStyle()
         } else {
-          Button { editing.toggle() } label: {
+          Button { review.editingRow = editing ? nil : index } label: {
             Image(systemName:editing ? "checkmark" : "square.and.pencil").frame(width:24,height:24)
           }.help(editing ? "Готово" : "Править текст").accessibilityLabel(editing ? "Готово" : "Править текст")
           if !editing && (value != group.text || group.rows.count > 1) {

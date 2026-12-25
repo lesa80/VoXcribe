@@ -7,8 +7,8 @@
 <key>CFBundleName</key><string>VoXcribe</string>
 <key>CFBundleDisplayName</key><string>VoXcribe</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>79</string>
-<key>CFBundleShortVersionString</key><string>0.19.19</string>
+<key>CFBundleVersion</key><string>83</string>
+<key>CFBundleShortVersionString</key><string>0.19.23</string>
 <key>CFBundleIconFile</key><string>VoXcribe.icns</string>
 <key>CFBundleDevelopmentRegion</key><string>ru</string>
 <key>LSMinimumSystemVersion</key><string>14.2</string>

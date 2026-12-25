@@ -35,6 +35,7 @@ extension NSToolbarItem.Identifier {
   fileprivate static let importAudio = Self("vox.import")
   fileprivate static let theme = Self("vox.theme")
   fileprivate static let settings = Self("vox.settings")
+  fileprivate static let update = Self("vox.update")
   fileprivate static let screenFill = Self("vox.screenFill")
 }
 
@@ -120,29 +121,77 @@ extension NSToolbarItem.Identifier {
       event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
       attachedSheet == nil, NSApp.modalWindow == nil, let session,
       session.recordings.pendingTrash == nil,
-      !session.recordings.confirm, (firstResponder as? NSTextView)?.hasMarkedText() != true
+      !session.recordings.confirm, session.recordings.editing?.splitPlan == nil,
+      session.transcription.launch == nil, session.transcription.details == nil,
+      (firstResponder as? NSTextView)?.hasMarkedText() != true
     {
       if event.isARepeat { return }
-      if session.transcription.setup != nil {
-        session.transcription.setup = nil
-        return
-      }
-      if session.showingSettings {
-        makeFirstResponder(nil)
-        session.closeSettings()
-        return
-      }
-      if session.recordings.projectFocus, session.transcription.displayedURL == nil,
-         session.transcription.reply == nil, !session.recordings.showingLive {
-        session.recordings.projectFocus = false
-        return
-      }
-      if session.recordings.multi && !session.recordings.merging && !session.recordings.deleting {
-        session.recordings.chooseMany()
-        return
-      }
+      if handleEscape(session) { return }
     }
     super.sendEvent(event)
+  }
+
+  // Sheets, popovers and marked text get first refusal. Handle only one level per press.
+  private func handleEscape(_ session: Session) -> Bool {
+    let job = session.transcription
+    let files = session.recordings
+    if job.setup != nil {
+      job.setup = nil
+    } else if session.showingSettings {
+      if session.settingsEdits?.collapseEditor() == true { return true }
+      makeFirstResponder(nil)
+      session.closeSettings()
+    } else if files.showingLive {
+      job.backToList()
+    } else if let reply = job.reply, !files.multi {
+      if reply.changed {
+        confirmExit("Отменить правку реплики?", action: "Отменить правку", destructive: true) {
+          if job.reply === reply { job.cancelReply() }
+        }
+      } else { job.cancelReply() }
+    } else if !files.multi, files.movieEditor == nil, files.editing == nil,
+              let review = job.activeReview, review.draft.audio == files.current?.id {
+      if review.editingRow != nil { review.editingRow = nil }
+      else { job.activeReview = nil }
+    } else if job.inEditor {
+      guard job.canReturnToProject else { return true }
+      if let editor = files.editing, files.hasAudioEdits(editor.clip.id) {
+        confirmExit("Сохранить монтаж перед выходом?", action: "Сохранить копию") {
+          Task { await editor.save(files: files) }
+        }
+      } else if job.needsTranscriptSave {
+        confirmExit("Сохранить расшифровку перед возвратом к проекту?",
+                    action: job.resultURL == nil ? "Сохранить…" : "Сохранить копию") {
+          guard job.needsTranscriptSave, job.canReturnToProject else { return }
+          job.saveText(other: job.resultURL == nil)
+          if !job.needsTranscriptSave { job.backToList() }
+        }
+      } else {
+        job.backToList()
+      }
+    } else if files.projectFocus && !files.multi {
+      files.projectFocus = false
+    } else if files.search {
+      files.closeSearch()
+    } else if files.multi {
+      if !files.merging && !files.deleting { files.chooseMany() }
+    } else if session.hideLibrary {
+      session.hideLibrary = false
+    } else {
+      return false
+    }
+    return true
+  }
+
+  private func confirmExit(_ question: String, action: String, destructive: Bool = false,
+                           proceed: @escaping @MainActor () -> Void) {
+    let alert = NSAlert()
+    alert.messageText = question
+    alert.addButton(withTitle: "Продолжить правку").keyEquivalent = "\u{1b}"
+    alert.addButton(withTitle: action).hasDestructiveAction = destructive
+    alert.beginSheetModal(for: self) { response in
+      if response == .alertSecondButtonReturn { proceed() }
+    }
   }
 }
 
@@ -162,6 +211,7 @@ extension NSToolbarItem.Identifier {
   private let settingsItem = NSToolbarItem(itemIdentifier: .settings)
   private let screenFillItem = NSToolbarItem(itemIdentifier: .screenFill)
   private var fillWorkspace = UserDefaults.standard.object(forKey: "fillWorkspace") as? Bool ?? true
+  private let updateLink = NSButton()
   private var importCommand: NSMenuItem?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -192,6 +242,12 @@ extension NSToolbarItem.Identifier {
     bar.displayMode = .iconOnly
     bar.allowsUserCustomization = false
     window.toolbar = bar
+    state.updates.$latest.compactMap { $0 }.sink { [weak self] in self?.showUpdateLink($0) }
+      .store(in: &subscriptions)
+    state.updates.checkIfDue()
+    Timer.publish(every: 3600, on: .main, in: .common).autoconnect().sink { [weak self] _ in
+      self?.state.updates.checkIfDue()
+    }.store(in: &subscriptions)
     window.titlebarSeparatorStyle = .none
     let job = state.transcription
     job.setup = ModelSetup.firstLaunch(hasModels: job.models.contains(where: \.installed))
@@ -352,7 +408,7 @@ extension NSToolbarItem.Identifier {
     [.flexibleSpace, .importAudio, .space, .theme, .screenFill, .settings, .library]
   }
   func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-    toolbarDefaultItemIdentifiers(toolbar)
+    toolbarDefaultItemIdentifiers(toolbar) + [.update]
   }
   func toolbar(
     _ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
@@ -360,6 +416,12 @@ extension NSToolbarItem.Identifier {
   ) -> NSToolbarItem? {
     let tool: NSToolbarItem
     switch id {
+    case .update:
+      tool = NSToolbarItem(itemIdentifier: id)
+      tool.label = "Обновления"
+      tool.view = updateLink
+      tool.visibilityPriority = .high
+      tool.action = #selector(openUpdates)
     case .importAudio:
       tool = importItem
       tool.label = "Импорт"
@@ -393,6 +455,32 @@ extension NSToolbarItem.Identifier {
     tool.isBordered = true
     tool.autovalidates = false
     return tool
+  }
+
+  private func showUpdateLink(_ release: GitHubRelease) {
+    guard let bar = window.toolbar else { return }
+    let index = bar.items.firstIndex { $0.itemIdentifier == .update }
+    guard release.newer(than: AppFooter.version ?? "") else {
+      if let index { bar.removeItem(at: index) }
+      return
+    }
+    updateLink.isBordered = false
+    updateLink.target = self
+    updateLink.action = #selector(openUpdates)
+    updateLink.attributedTitle = NSAttributedString(string: "↑ " + release.version, attributes: [
+      .foregroundColor: NSColor.linkColor, .underlineStyle: NSUnderlineStyle.single.rawValue,
+      .font: NSFont.systemFont(ofSize: 13, weight: .semibold)
+    ])
+    updateLink.toolTip = "Доступна версия " + release.version + " · Открыть обновления"
+    updateLink.setAccessibilityLabel(updateLink.toolTip)
+    updateLink.sizeToFit()
+    if index == nil { bar.insertItem(withItemIdentifier: .update, at: 0) }
+  }
+
+  @objc private func openUpdates() {
+    guard window.attachedSheet == nil else { return }
+    UserDefaults.standard.set(SettingsView.updatesPage, forKey: "settingsPage")
+    openSettings()
   }
 
   private func updateScreenFillItem() {
@@ -501,6 +589,7 @@ extension NSToolbarItem.Identifier {
     persistFrame()
   }
   func applicationDidBecomeActive(_ notification: Notification) {
+    state.updates.checkIfDue()
     if !state.capturing && !state.busy { state.refresh() }
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -633,7 +722,7 @@ extension NSToolbarItem.Identifier {
       let alert = NSAlert()
       alert.messageText = "Есть несохранённые правки расшифровки"
       alert.informativeText = "Сохраните исправленные копии перед выходом. Несохранённые изменения будут потеряны."
-      alert.addButton(withTitle: "Вернуться")
+      alert.addButton(withTitle: "Вернуться").keyEquivalent = "\u{1b}"
       alert.addButton(withTitle: "Выйти без правок")
       guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
     }
@@ -641,7 +730,7 @@ extension NSToolbarItem.Identifier {
       let alert = NSAlert()
       alert.messageText = "Прервать установку модели и выйти?"
       alert.informativeText = "При следующей установке загрузка начнётся заново."
-      alert.addButton(withTitle: "Продолжить установку")
+      alert.addButton(withTitle: "Продолжить установку").keyEquivalent = "\u{1b}"
       alert.addButton(withTitle: "Прервать и выйти")
       if alert.runModal() == .alertSecondButtonReturn {
         Task { [self] in
@@ -655,7 +744,7 @@ extension NSToolbarItem.Identifier {
       let alert = NSAlert()
       alert.messageText = "Продолжить транскрибацию при следующем запуске?"
       alert.informativeText = "Очередь сохранится. Текущая запись будет обработана заново."
-      alert.addButton(withTitle: "Продолжить обработку")
+      alert.addButton(withTitle: "Продолжить обработку").keyEquivalent = "\u{1b}"
       alert.addButton(withTitle: "Выйти и продолжить позже")
       guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
     }
@@ -663,7 +752,7 @@ extension NSToolbarItem.Identifier {
       let a = NSAlert()
       a.messageText = "Остановить транскрибацию и выйти?"
       a.addButton(withTitle: "Остановить")
-      a.addButton(withTitle: "Продолжить")
+      a.addButton(withTitle: "Продолжить").keyEquivalent = "\u{1b}"
       if a.runModal() != .alertFirstButtonReturn { return .terminateCancel }
       if !state.capturing { state.transcription.cancel() }
     }
@@ -677,7 +766,7 @@ extension NSToolbarItem.Identifier {
       let a = NSAlert()
       a.messageText = "Завершить и сохранить запись?"
       a.addButton(withTitle: "Сохранить и выйти")
-      a.addButton(withTitle: "Отмена")
+      a.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
       if a.runModal() == .alertFirstButtonReturn {
         if state.transcription.phase == .running { state.transcription.cancel() }
         state.finish(quit: true)

@@ -115,7 +115,7 @@ struct MaterialSplit<List: View, Content: View>: View {
           if width == nil {
             Button { show.toggle() } label: {
               Label(title, systemImage: "sidebar.left")
-            }.actionStyle().popover(isPresented: $show) {
+            }.actionStyle().workspacePopover(isPresented: $show) {
               list({ show = false }).frame(width: 295, height: 375, alignment: .topLeading).padding()
             }
           }

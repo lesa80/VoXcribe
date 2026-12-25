@@ -26,7 +26,33 @@ final class MeetingVideo {
   private let folder: URL
   private let site: String
   private let room: String
-  let options: VideoOptions
+  private var options: VideoOptions
+  // A quick off/on can happen between two room heartbeats. Start a new encoder
+  // for just that source and reject queued frames from the previous interval.
+  private var generations = [String: Int]()
+  private var errors = Set<VideoSource>()
+  var message: [String: Any] {
+    lock.withLock {
+      var value = options.message
+      value["generations"] = generations
+      return value
+    }
+  }
+
+  func select(_ sources: Set<VideoSource>) {
+    lock.withLock {
+      let changed = options.sources.symmetricDifference(sources)
+      for kind in changed { generations[kind.rawValue, default: 0] += 1 }
+      options.sources = sources
+      errors.subtract(changed)
+      partial = partial.filter { !changed.contains($0.value.kind) }
+      for (id, writer) in streams where changed.contains(writer.clip.source) {
+        streams[id] = nil
+        finish(writer)
+      }
+    }
+  }
+
   private var token = ""
   private var names = [String: String]()
   private var streams = [UUID: VideoWriter]()
@@ -37,7 +63,8 @@ final class MeetingVideo {
   private var offset = 0.0
 
   private struct Parts {
-    var seq: Int
+    let kind: VideoSource
+    let seq: Int
     var next = 0
     var bytes = Data()
     var avcc: String?
@@ -68,19 +95,34 @@ final class MeetingVideo {
   private func finish(_ writer: VideoWriter) {
     pending.enter()
     writer.finish { [self] ok in
-      if !ok { lock.withLock { issue = true } }
+      if !ok { lock.withLock { issue = true; errors.insert(writer.clip.source) } }
       pending.leave()
     }
   }
   func suspend() {
     lock.withLock { token = ""; closeAll() }
   }
-  func snapshot() -> (clips: [VideoClip], count: Int, failed: Bool, tabStream: String?, tabSize: String?) {
+  struct Snapshot {
+    let clips: [VideoClip]
+    let options: VideoOptions
+    let counts: [VideoSource: Int]
+    let errors: Set<VideoSource>
+    let failed: Bool
+    let tabStream: String?
+    let tabSize: String?
+  }
+
+  func snapshot() -> Snapshot {
     lock.withLock {
       // Confirm only after the first sample has been appended to the MP4 writer.
+      var counts = [VideoSource: Int]()
+      for writer in streams.values where writer.last >= 0 { counts[writer.clip.source, default: 0] += 1 }
       let tab = streams.first { $0.value.clip.source == .tab && $0.value.last >= 0 }
       let size = tab.map { "\($0.value.clip.width) × \($0.value.clip.height)" }
-      return (clips, streams.count, issue, tab?.key.uuidString.lowercased(), size)
+      var recorded = options
+      recorded.sources.formUnion(clips.map(\.source))
+      return Snapshot(clips: clips, options: recorded, counts: counts, errors: errors, failed: issue,
+                      tabStream: tab?.key.uuidString.lowercased(), tabSize: size)
     }
   }
   func waitForFiles() async -> Bool {
@@ -94,7 +136,9 @@ final class MeetingVideo {
     defer { lock.unlock() }
     guard !token.isEmpty, event.token == token, event.site == site, event.meeting == room,
       let kind = event.kind.flatMap(VideoSource.init), options.sources.contains(kind),
-      let id = event.id, let stream = event.stream.flatMap(UUID.init(uuidString:))
+      (event.generation ?? 0) == generations[kind.rawValue, default: 0],
+      let id = event.id, let stream = event.stream.flatMap(UUID.init(uuidString:)),
+      streams[stream].map({ $0.clip.source == kind }) ?? true
     else { return }
     if event.done == true {
       partial[stream] = nil
@@ -117,10 +161,10 @@ final class MeetingVideo {
       options.quality == 0 || (min(width, height) <= options.quality && max(width, height) <= options.quality * 16 / 9)
     else { return }
     if part == 0 {
-      guard partial.count < 32 || partial[stream] != nil else { issue = true; return }
-      partial[stream] = Parts(seq: seq)
+      guard partial.count < 32 || partial[stream] != nil else { issue = true; errors.insert(kind); return }
+      partial[stream] = Parts(kind: kind, seq: seq)
     }
-    guard partial[stream]?.seq == seq, partial[stream]?.next == part else { issue = true; return }
+    guard partial[stream]?.kind == kind, partial[stream]?.seq == seq, partial[stream]?.next == part else { issue = true; errors.insert(kind); return }
     partial[stream]?.bytes.append(data)
     partial[stream]?.next += 1
     // Configuration is sent on the first fragment of each key frame.
@@ -131,7 +175,7 @@ final class MeetingVideo {
       if streams[stream] == nil {
         guard key, let avcc = sample.avcc.flatMap({ Data(base64Encoded: $0) }),
           (7...3072).contains(avcc.count), avcc.first == 1, streams.count < 32, clips.count < 4096
-        else { issue = true; return }
+        else { issue = true; errors.insert(kind); return }
         let participant = kind == .cameras || kind == .screen ? id : nil
         let name = participant.flatMap { names[$0] }.map { Conference.safeTitle($0) } ?? ""
         var title = kind == .cameras ? "Камера" : kind.title
@@ -145,9 +189,15 @@ final class MeetingVideo {
         clips.append(clip)
       }
       guard let writer = streams[stream] else { return }
-      if try !writer.append(sample.bytes, time: time, seq: seq, key: key) { issue = true }
+      if try writer.append(sample.bytes, time: time, seq: seq, key: key) {
+        errors.remove(kind)
+      } else {
+        issue = true
+        errors.insert(kind)
+      }
     } catch {
       issue = true
+      errors.insert(kind)
       if let writer = streams.removeValue(forKey: stream) { finish(writer) }
     }
   }

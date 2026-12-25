@@ -19,7 +19,7 @@ globalThis.VoXcribeVideo = function (send, failed) {
 
   function start(key, source, config) {
     const {kind,id,track}=source
-    const info={kind,id,stream:crypto.randomUUID()}
+    const info={kind,id,stream:crypto.randomUUID(),generation:config.generations?.[kind]??0}
     const item={info,track,seq:0,due:0,source}
     streams.set(key,item)
     const current=()=>streams.get(key)===item
@@ -128,7 +128,10 @@ globalThis.VoXcribeVideo = function (send, failed) {
   return {
     sync(sources,config) {
       const wanted=new Map(sources.map(s=>[s.kind+':'+s.id,s]))
-      for (const key of streams.keys()) if (!wanted.has(key)) stop(key)
+      for (const [key,item] of streams) {
+        const generation=config.generations?.[item.info.kind]??0
+        if (!wanted.has(key) || item.info.generation!==generation) stop(key)
+      }
       for (const [key,s] of wanted) {
         const item=streams.get(key)
         if (!item) start(key,s,config)

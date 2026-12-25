@@ -24,6 +24,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
 
 @MainActor final class Session: ObservableObject {
   let conference = Conference()
+  let updates = GitHubUpdates()
   var meetingRecording: Bool { conference.recording }
   var recorder: Recorder? { session }
   enum AutoStop { case speech, meeting }
@@ -797,6 +798,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
         }
         let follow = phase == .idle && exports.count == 1 && !recordings.multi && !recordings.search
           && !showingSettings && !transcription.showing && recordings.movieEditor == nil
+          && transcription.launch == nil && transcription.activeReview == nil && transcription.reply == nil
           && recordings.editing == nil && recordings.playing == nil
         let videos = (try? Export.videoFiles(in: job.folder)) ?? []
         if FileManager.default.fileExists(atPath: job.folder.appendingPathComponent(Export.journalFile).path) {
@@ -808,10 +810,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
         recordings.add(file, select: follow)
         transcription.enqueueSaved(file)
         try? FileManager.default.removeItem(at: job.folder)
-        if follow && !transcription.locked {
-          showRecordings?()
-          transcription.open(file)
-        }
+        if follow && !transcription.locked { showRecordings?() }
       } catch {
         if quitAfterSave { quitAfterSave = false; reset() }
         recovery = job.folder

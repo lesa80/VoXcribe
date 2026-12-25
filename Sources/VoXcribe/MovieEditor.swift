@@ -29,7 +29,7 @@ import UniformTypeIdentifiers
       alert.messageText = "Использовать исходный звук?"
       alert.informativeText = "Несохранённые правки аудио останутся в редакторе. В MP4 войдёт звук из исходного M4A."
       alert.addButton(withTitle: "Продолжить")
-      alert.addButton(withTitle: "Отмена")
+      alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
       guard alert.runModal() == .alertFirstButtonReturn else { return }
     }
     let panel = NSSavePanel()

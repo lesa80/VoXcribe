@@ -291,6 +291,26 @@ struct MeetingControls: View {
   @ObservedObject var state: Session
   let compact: Bool
 
+  @ViewBuilder private func videoStatus(_ source: VideoSource) -> some View {
+    let count = meeting.videoCounts[source] ?? 0
+    if !meeting.video.sources.contains(source) {
+      Text("Выключено").foregroundStyle(.secondary)
+    } else if state.phase == .paused {
+      Text("На паузе").foregroundStyle(.secondary)
+    } else if !meeting.connected {
+      Text("Ждём подключения").foregroundStyle(.secondary)
+    } else if source == .tab && !meeting.tabProblem.isEmpty {
+      Label("Захват не начался", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+    } else if meeting.videoErrors.contains(source) {
+      Label("Ошибка записи видео", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+    } else if count > 0 {
+      Label(count == 1 ? "Записывается" : "Записываются · \(count)", systemImage: "record.circle")
+        .foregroundStyle(.green)
+    } else {
+      Text(source == .tab ? "Подключаем вкладку…" : "Ждём видеопоток").foregroundStyle(.secondary)
+    }
+  }
+
   private var videoMenu: some View {
     let choices = meeting.video.sources
     let needsTab = meeting.recording && state.phase == .recording && choices.contains(.tab) && !meeting.tabLive
@@ -304,7 +324,7 @@ struct MeetingControls: View {
         .padding(.horizontal, 9).frame(height: 24)
         .background(.primary.opacity(0.06), in: Capsule())
     }.buttonStyle(.plain).help("Выбрать видеопотоки встречи")
-      .popover(isPresented: $meeting.choosingVideo) {
+      .workspacePopover(isPresented: $meeting.choosingVideo) {
         VStack(alignment: .leading, spacing: 8) {
           HStack {
             Text("Видеопотоки").font(.headline)
@@ -314,24 +334,32 @@ struct MeetingControls: View {
           }
           Divider()
           ForEach(VideoSource.allCases, id: \.self) { source in
-            SettingSwitch(title: source.title, isOn: Binding(
-              get: { meeting.video.sources.contains(source) },
-              set: { enabled in
-                if enabled { meeting.video.sources.insert(source) }
-                else { meeting.video.sources.remove(source) }
+            HStack(spacing: 10) {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(source.title)
+                if meeting.recording { videoStatus(source).font(.caption) }
               }
-            )).disabled(meeting.recording)
+              Spacer(minLength: 0)
+              Toggle(source.title, isOn: Binding(
+                get: { meeting.video.sources.contains(source) },
+                set: { enabled in
+                  if enabled { meeting.video.sources.insert(source) }
+                  else { meeting.video.sources.remove(source) }
+                }
+              )).labelsHidden().toggleStyle(RecorderSwitch(tint: .blue))
+                .disabled(meeting.recording && meeting.needsVideoUpdate)
+            }.frame(minHeight: 28)
           }
           Divider()
           if meeting.needsVideoUpdate {
-            Text("Для видео обновите расширение в настройках интеграции.")
+            Text("Для переключения во время записи обновите VoXcribe Connect и перезагрузите вкладку встречи.")
           } else if choices.contains(.tab) {
             Text(meeting.tabLive ? "Вкладка записывается · \(meeting.tabSize)" :
               !meeting.tabProblem.isEmpty ? meeting.tabProblem :
               needsTab ? "Подключаем видео вкладки…" :
-              "Захват вкладки запускается вместе с записью. Если Chrome запросит доступ, нажмите значок VoXcribe Connect на вкладке встречи.")
+              "Захват вкладки можно включить и во время записи. Если Chrome запросит доступ, нажмите значок VoXcribe Connect на вкладке встречи.")
           } else {
-            Text(meeting.recording ? "Изменить выбор можно после остановки." :
+            Text(meeting.recording ? "Звук продолжит записываться. При повторном включении начнётся новый видеофрагмент." :
               "Для каждого потока появится отдельный MP4 рядом с аудио. Предупредите участников о записи.")
           }
         }.font(.callout).frame(width: 298).fixedSize(horizontal: false, vertical: true).padding(16)
@@ -416,7 +444,7 @@ struct LiveTracksPane: View {
           state.transcription.backToList()
         } label: {
           Label("Записи", systemImage: "chevron.left")
-        }.actionStyle().controlSize(.large).padding(.top, 12)
+        }.actionStyle().controlSize(.large).padding(.top, 12).help("К записям (Esc)")
       }
       HStack(spacing: 12) {
         VStack(alignment: .leading, spacing: 4) {

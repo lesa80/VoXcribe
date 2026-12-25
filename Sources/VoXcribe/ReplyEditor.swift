@@ -32,13 +32,12 @@ struct ReplyEditor: View {
         .textFieldStyle(.plain).font(.system(size: 15)).lineLimit(2...6)
         .focused($focused).accessibilityLabel("Текст реплики")
         .onSubmit { if draft.warning == nil { job.applyReply() } }
-        .onExitCommand { job.cancelReply() }
       if let warning = draft.warning {
         Text(warning).foregroundStyle(.red).font(.callout)
       }
       HStack(spacing: 8) {
         Spacer(minLength: 0)
-        Button("Отмена") { job.cancelReply() }.actionStyle().help("Отменить правку реплики (Esc)")
+        Button("Отмена") { job.cancelReply() }.actionStyle().help("Отменить правку реплики")
         Button("Применить") { job.applyReply() }
           .actionStyle(.accentColor).disabled(draft.warning != nil || !draft.changed)
           .help("Применить правку в расшифровке (Return)")

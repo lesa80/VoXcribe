@@ -70,10 +70,6 @@ struct ProjectOverview: View {
   private var queued: Bool { job.requests.contains { $0.url == clip.id } }
   private var busyElsewhere: Bool { job.locked && job.media?.url != clip.id }
 
-  private func open(_ path: URL? = nil, _ destination: Transcription.Destination = .transcript) {
-    job.open(clip.id, existing: path != nil, version: path, destination: destination, keepPlayback: path != nil)
-  }
-
   var body: some View {
     let paths = files.versions(clip.id)
     let documents = files.documents(clip.id)
@@ -99,7 +95,8 @@ struct ProjectOverview: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
     .padding(.horizontal, WorkspaceLayout.projectInset)
-    .task(id: paths.map(\.path) + [job.languageWork?.launch.id.uuidString ?? "", job.languageWork?.draft?.id.uuidString ?? "", clip.source]) {
+    .task(id: paths.map(\.path) + [job.languageWork?.launch.id.uuidString ?? "",
+      job.languageWork?.draft?.id.uuidString ?? "", job.activeReview?.draft.id.uuidString ?? "", clip.source]) {
       let file = clip.id
       let load = Task.detached(priority: .userInitiated) { await ProjectSummary.load(file, versions: paths) }
       let value = await withTaskCancellationHandler { await load.value } onCancel: { load.cancel() }
@@ -145,7 +142,7 @@ struct ProjectOverview: View {
             }
           }
         }.buttonStyle(.plain).help("Участники").accessibilityLabel("Участники")
-          .popover(isPresented: $participants) {
+          .workspacePopover(isPresented: $participants) {
             if let media = summary?.media {
               VStack(alignment: .leading) {
                 Text("Участники · \(people.count)").font(.title3.bold())
@@ -174,13 +171,15 @@ struct ProjectOverview: View {
   }
 
   @ViewBuilder private func nextStep(_ info: ProjectSummary) -> some View {
-    if job.locked && job.media?.url == clip.id {
+    if job.activeReview?.draft.audio == clip.id {
+      EmptyView()
+    } else if job.locked && job.media?.url == clip.id {
       hint(job.phase == .running ? "Распознаём речь" : "Текст готов", "Открыть") { job.revealJob() }
     } else if queued {
       hint("Распознавание в очереди", "Показать") { job.open(clip.id) }
     } else if files.projectSection != .normalized && !(files.projectSection == nil && !info.normalized.isEmpty), let draft = info.drafts.first {
       hint("Текст готов к проверке", "Проверить правки", "Реплик в черновике · \(draft.proposals.count). Оригинал сохранён.") {
-        open(URL(fileURLWithPath: draft.origin.source), .reviewDraft(draft))
+        if let media = info.media { job.openReview(draft, media: media) }
       }
     } else if let work = job.languageWork, work.audio == clip.id {
       LanguageProgress(job: job, work: work)
@@ -230,13 +229,22 @@ struct ProjectOverview: View {
         ColumnHandle(preferred: $preferred, width: menuWidth, bounds: WorkspaceLayout.menuBounds(width))
       }
       VStack(alignment: .leading, spacing: 10) {
-        if let media = info.media { pane(active, info, media).id(active) }
+        if let media = info.media {
+          if let review = job.activeReview, review.draft.audio == clip.id {
+            GeometryReader { area in
+              NormalizationPane(job: job, review: review, media: media, width: area.size.width).id(review.draft.id)
+            }
+          } else {
+            pane(active, info, media).id(active)
+          }
+        }
       }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
   }
 
   private func select(_ section: ProjectSection) {
     guard job.applyReply() else { return }
+    job.activeReview = nil
     if section == .chat {
       folded = false
       files.projectSection = files.lastTranscript

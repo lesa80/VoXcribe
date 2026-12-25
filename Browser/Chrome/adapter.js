@@ -2,7 +2,8 @@
   const emit = value => window.postMessage({voxOut:1, ...value}, location.origin)
   let room, meeting, ctx, ready, active = '', own = false, until = 0, clock, lastScan = 0
   const createVideo=window.VoXcribeVideo
-  let video, videoConfig, speaker, videoIssue=''
+  let video, videoConfig, speaker
+  const videoErrors=new Set()
   let unwatch=()=>{}
   function watch(r) {
     const events = window.JitsiMeetJS?.events?.conference || {}
@@ -36,7 +37,7 @@
   function stop() {
     video?.close()
     video=videoConfig=undefined
-    videoIssue=''
+    videoErrors.clear()
     for (const id of nodes.keys()) disconnect(id)
     if (ctx && ctx.state!=='closed') ctx.close().catch(()=>{})
     ctx = ready = undefined
@@ -172,9 +173,9 @@
     }
     for (const [id,node] of nodes) if (node.track!==tracks.get(id)?.track) disconnect(id)
     if (video) {
-      try {video.sync(sources,videoConfig)} catch {videoIssue='video'}
+      try {video.sync(sources,videoConfig)} catch {videoErrors.add('video')}
     }
-    emit({type:'room',meeting,metadata:metadata(r),people,backend,videoIssue,issue:fault || (ctx?.state==='suspended'?'suspended':'')})
+    emit({type:'room',meeting,metadata:metadata(r),people,backend,videoIssue:[...videoErrors].join(','),issue:fault || (ctx?.state==='suspended'?'suspended':'')})
     if (ctx) {
       if (ctx.state==='suspended') ctx.resume().catch(()=>{})
       for (const p of tracks.values()) if (!nodes.has(p.id)) attach(p,p.track).catch(()=>{fault='audio'})
@@ -193,16 +194,29 @@
     if (!d.token) { if (active) stop(); return }
     if (d.url!=='chrome-extension://mhimmafgmladelmookcmbnjcpcbeaehk/pcm.js') return
     until=performance.now()+5000
-    if (active===d.token) return
+    // Video selection is independent of the audio token. Only the changed
+    // video processors are replaced on the next scan.
+    if (active===d.token) {configureVideo(d.video);return}
     stop()
     active=d.token
     own=!!d.own
-    if (d.video?.sources?.some(kind=>kind!=='tab')) {
-      videoConfig=d.video
-      video=createVideo(data=>emit({type:'video',meeting,token:active,...data}),kind=>{videoIssue=kind})
-    }
+    configureVideo(d.video)
     try {createGraph(d.url);poll()} catch {fault='audio'}
   })
+  function configureVideo(config) {
+    if (!config?.sources?.some(kind=>kind!=='tab')) {
+      video?.close()
+      video=videoConfig=undefined
+      videoErrors.clear()
+      return
+    }
+    for (const kind of videoErrors) if (!config.sources.includes(kind)) videoErrors.delete(kind)
+    videoConfig=config
+    video??=createVideo(data=>{
+      if (!data.done) videoErrors.delete(data.kind)
+      emit({type:'video',meeting,token:active,...data})
+    },kind=>videoErrors.add(kind))
+  }
   function begin(){clearInterval(timer); timer=setInterval(poll,500);poll()}
   window.addEventListener('pagehide',()=>{clearInterval(timer);leave()})
   window.addEventListener('pageshow',begin)

@@ -64,7 +64,7 @@ struct LanguageVersions: View {
           }
         } label: { Image(systemName:"highlighter") }.fixedSize().help("Подсветка в чате")
       }
-      Button { job.processText(LanguageLaunch(true)) } label: {
+      Button { job.processText(media, normalize: true) } label: {
         Label("Нормализовать…",systemImage:"sparkles")
       }.actionStyle().fixedSize()
     }.controlSize(.small)
@@ -73,7 +73,7 @@ struct LanguageVersions: View {
       do { drafts = try LanguageDraft.list(media.url) }
       catch { job.problem = "Ошибка чтения черновиков. " + error.localizedDescription }
     }
-    if !drafts.isEmpty { NormalizationShelf(job:job,drafts:drafts) }
+    if !drafts.isEmpty { NormalizationShelf(job: job, drafts: drafts, media: media) }
   }
 }
 
@@ -132,19 +132,7 @@ struct LanguageDocuments: View {
         }
       }
     } content: {
-      HStack {
-        if let origin {
-          Button { details = true } label: { Label("Сведения", systemImage: "info.circle") }
-            .actionStyle().popover(isPresented: $details) {
-              ScrollView { LanguageDetails(origin: origin).frame(maxWidth: .infinity, alignment: .leading).padding(18) }
-                .frame(width: 470, height: 390)
-            }
-        }
-        Spacer()
-        Button { create() } label: {
-          Label("Создать документ", systemImage: "plus")
-        }.actionStyle(.blue).disabled(job.locked || files.transcript(media.url) == nil)
-      }.frame(minHeight: 34)
+      toolbar.frame(minHeight: 34)
       if paths.isEmpty {
         ContentUnavailableView {
           Label("Нет документов", systemImage: "doc.richtext")
@@ -156,12 +144,6 @@ struct LanguageDocuments: View {
           }
         }
       } else if let origin, let document {
-        if origin.prompt.markdown {
-          Picker("Вид документа", selection: $raw) {
-            Text("Документ").tag(false)
-            Text("Markdown").tag(true)
-          }.labelsHidden().pickerStyle(.segmented).frame(width: 220)
-        }
         ScrollView {
           VStack(alignment: .leading, spacing: 16) {
             if raw {
@@ -173,34 +155,6 @@ struct LanguageDocuments: View {
             }
           }.padding(6)
         }.id(document)
-        Divider()
-        HStack {
-              Menu("Скопировать") {
-                if origin.prompt.markdown {
-                  Button("С форматированием") { copy(formatted: true) }
-                  Button("Исходный Markdown") { copy(formatted: false) }
-                }
-                Button("Обычный текст") { copy(formatted: false, plain: true) }
-              }.fixedSize()
-
-              Menu("Экспорт") {
-                ForEach(["md","txt"], id: \.self) { ext in
-                  Button(ext.uppercased()) {
-                    let panel = NSSavePanel()
-                    panel.nameFieldStringValue = origin.prompt.name + "." + ext
-                    guard panel.runModal() == .OK, let dest = panel.url else { return }
-                    let value = ext == "txt" && origin.prompt.markdown ? MarkdownContent(bodyText).renderPlainText() : bodyText
-                    do { try Data(value.utf8).write(to: dest, options: .atomic) }
-                    catch { issue = error.localizedDescription }
-                  }
-                }
-              }.fixedSize()
-          Menu("Ещё") {
-            Button("Открыть") { NSWorkspace.shared.open(document) }
-            Button("Показать в Finder") { NSWorkspace.shared.activateFileViewerSelecting([document]) }
-            Button("Повторить…") { create(origin) }.disabled(job.locked || files.transcript(media.url) == nil)
-          }.fixedSize()
-        }.controlSize(.large)
       }
       if !issue.isEmpty {
         Text(issue).foregroundStyle(.orange).textSelection(.enabled)
@@ -239,17 +193,100 @@ struct LanguageDocuments: View {
     }
   }
 
+  @ViewBuilder private var toolbar: some View {
+    if let origin, let document {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) {
+          displayControls(origin)
+          menus(origin, document)
+          Spacer(minLength: 8)
+          createButton()
+        }
+        VStack(alignment: .leading, spacing: 8) {
+          HStack {
+            displayControls(origin)
+            Spacer(minLength: 8)
+            createButton()
+          }
+          menus(origin, document)
+        }
+        VStack(alignment: .leading, spacing: 8) {
+          HStack {
+            displayControls(origin)
+            Spacer(minLength: 0)
+            createButton(icon: true)
+          }
+          menus(origin, document)
+        }
+      }
+    } else {
+      HStack { Spacer(); createButton() }
+    }
+  }
+
+  private func displayControls(_ origin: LanguageOrigin) -> some View {
+    HStack(spacing: 8) {
+      if origin.prompt.markdown {
+        Picker("Вид документа", selection: $raw) {
+          Text("Документ").tag(false)
+          Text("Markdown").tag(true)
+        }.labelsHidden().pickerStyle(.segmented)
+      }
+      Button { details = true } label: { Label("Сведения", systemImage: "info.circle") }
+        .actionStyle().workspacePopover(isPresented: $details) {
+          ScrollView { LanguageDetails(origin: origin).frame(maxWidth: .infinity, alignment: .leading).padding(18) }
+            .frame(width: 470, height: 390)
+        }
+    }.fixedSize()
+  }
+
+  private func createButton(icon: Bool = false) -> some View {
+    Button { create() } label: {
+      if icon { Image(systemName: "plus") }
+      else { Label("Создать документ", systemImage: "plus") }
+    }.actionStyle(.blue, icon: icon).fixedSize()
+      .accessibilityLabel("Создать документ").help("Создать документ")
+      .disabled(job.locked || files.transcript(media.url) == nil)
+  }
+
+  private func menus(_ origin: LanguageOrigin, _ document: URL) -> some View {
+    HStack(spacing: 8) {
+      Menu("Скопировать") {
+        if origin.prompt.markdown {
+          Button("С форматированием") { copy(formatted: true) }
+          Button("Исходный Markdown") { copy(formatted: false) }
+        }
+        Button("Обычный текст") { copy(formatted: false, plain: true) }
+      }
+      Menu("Экспорт") {
+        ForEach(["md","txt"], id: \.self) { ext in
+          Button(ext.uppercased()) {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = origin.prompt.name + "." + ext
+            guard panel.runModal() == .OK, let dest = panel.url else { return }
+            let value = ext == "txt" && origin.prompt.markdown ? MarkdownContent(bodyText).renderPlainText() : bodyText
+            do { try Data(value.utf8).write(to: dest, options: .atomic) }
+            catch { issue = error.localizedDescription }
+          }
+        }
+      }
+      Menu("Ещё") {
+        Button("Открыть") { NSWorkspace.shared.open(document) }
+        Button("Показать в Finder") { NSWorkspace.shared.activateFileViewerSelecting([document]) }
+        Button("Повторить…") { create(origin) }.disabled(job.locked || files.transcript(media.url) == nil)
+      }
+    }.controlSize(.large).fixedSize()
+  }
+
   private var fileURL: URL? {
     guard let selected, let metadata = entries[selected] else { return nil }
     return selected.deletingPathExtension().appendingPathExtension(metadata.prompt.markdown ? "md" : "txt")
   }
 
   private func create(_ previous: LanguageOrigin? = nil) {
-    guard preview else { job.processText(LanguageLaunch(false, original: previous)); return }
     let source = previous.map { URL(fileURLWithPath: $0.source) }.flatMap { files.versions(media.url).contains($0) ? $0 : nil }
-    guard let path = source ?? files.transcript(media.url) else { return }
-    let destination: Transcription.Destination = previous.map { .repeatDocument($0) } ?? .generate(false)
-    job.open(media.url, existing: true, version: path, destination: destination, keepPlayback: true)
+    job.processText(media, normalize: false, version: preview ? source ?? files.transcript(media.url) : nil,
+                    original: previous)
   }
 
   private func name(_ path: URL) -> String {

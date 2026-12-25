@@ -120,7 +120,8 @@ function syncRecording(c,reply,invoked=false) {
   if (!c?.port || c!==current) return
   const token=reply.state==='recording' ? reply.token : undefined
   const wanted=!!token && reply.video?.sources.includes('tab')
-  const changed=token!==c.token || (wanted && !c.video?.sources.includes('tab'))
+  const changed=token!==c.token || (wanted && (!c.video?.sources.includes('tab') ||
+    reply.video.generations?.tab!==c.video.generations?.tab))
   if (changed || !wanted) {
     stopTab(c)
     c.tabIssue=''
@@ -138,7 +139,7 @@ function stopTab(c,issue='') {
   c.tabSize=''
   c.retry=false
   if (c.tabStream && c.token) {
-    native({type:'video',meeting:c.meeting,token:c.token,kind:'tab',id:'tab',stream:c.tabStream,done:true})
+    native({type:'video',meeting:c.meeting,token:c.token,kind:'tab',id:'tab',stream:c.tabStream,generation:c.video?.generations?.tab??0,done:true})
   }
   c.tabStream=null
   captureMessage('stop',c.session)

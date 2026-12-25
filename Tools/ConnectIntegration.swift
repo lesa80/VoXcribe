@@ -41,6 +41,65 @@ import SwiftUI
                                    labels: labels, review: false)
       precondition(doc.rows.map { restored.isOwnReply(track: $0.track, in: media) } == [true, false])
     }
+    do {
+      let job = Transcription(files: files)
+      let source = dir.appendingPathComponent("project.txt")
+      let original = TranscriptArchive(engine: "test", duration: media.duration, segments: chunks)
+      try original.save(original.original, to: source)
+      files.add(file)
+      files.noteText(source, for: file, paired: true)
+      files.projectSection = .transcript
+      files.projectFocus = true
+      job.processText(media, normalize: false, version: source)
+      guard let launch = job.launch else { preconditionFailure("Missing document sheet") }
+      precondition(launch.source == source && launch.media.url == file && !job.inEditor && job.media == nil)
+      job.launch = nil
+      precondition(files.projectSection == .transcript && files.projectFocus && files.projectDocument == nil)
+      let library = LanguageLibrary()
+      var options = LanguageOrigin(source: "", fingerprint: "", profile: LanguageProfile(model: "fake"),
+        prompt: library.prompts[1], glossaries: [], anonymous: true, gap: 1.5, wholeDictionary: false, singleTracks: [])
+      let plan = try LanguagePlan(path: source, labels: labels, duration: media.duration, origin: options)
+      let work = LanguageWork(launch: launch, source: plan)
+      job.languageWork = work
+      let otherProject = dir.appendingPathComponent("other-project.m4a")
+      files.add(otherProject)
+      files.projectSection = .audio
+      job.resumeLanguage(work)
+      precondition(job.launch?.id == launch.id && !job.inEditor && files.projectSection == .audio)
+      job.launch = nil
+      precondition(files.current?.id == otherProject)
+      job.resumeLanguage(work)
+      job.languageWork = nil
+      let paths = try plan.origin.publish("# Протокол встречи\n\nТестовый документ", beside: file)
+      job.showDocument(paths, for: file)
+      job.launch = nil
+      precondition(files.current?.id == file && files.projectDocument == paths[1])
+      precondition(files.projectSection == .documents && !job.inEditor)
+      job.processText(media, normalize: false, version: source, original: plan.origin)
+      precondition(job.launch?.original?.source == source.path && !job.inEditor)
+      job.launch = nil
+      precondition(files.projectSection == .documents && files.projectDocument == paths[1])
+      job.prepareProjectText(media, path: source, archive: original, saved: original.original)
+      job.processText(media, normalize: true, version: source)
+      precondition(job.launch?.normalize == true && job.resultURL == source && !job.inEditor)
+      job.launch = nil
+      options.prompt = library.prompts[0]
+      var normalized = try LanguagePlan(path: source, labels: labels, duration: media.duration, origin: options)
+      for i in normalized.groups.indices { normalized.groups[i].proposal = normalized.groups[i].text + "." }
+      let draft = try LanguageDraft(audio: file, plan: normalized)
+      job.openReview(draft, media: media)
+      precondition(job.activeReview?.draft.id == draft.id && files.projectSection == .normalized && !job.inEditor)
+      job.activeReview = nil
+      job.showing = true
+      job.processText(media, normalize: false)
+      precondition(job.launch?.source == source && job.inEditor)
+      job.launch = nil
+      job.backToList()
+      job.open(file, destination: .overview)
+      precondition(!job.inEditor)
+      job.reset()
+      print("PASS project dialogs, cancel, background work, document selection, repeat, review, editor and import")
+    }
     let imported = try await Export(folder: dir, destination: .chosen(dir.appendingPathComponent("import.m4a")))
       .save(trackLabels: [0: "Вы", 1: "Участник"])
     let unknown = try await Media(imported)
@@ -129,6 +188,31 @@ import SwiftUI
       precondition(focus.chatRow == nil)
       print("PASS single chat and participant focus across overlapping voices, selection, jumps and document changes")
     }
+    do {
+      let hash = String(repeating: "a", count: 64)
+      let releases = """
+        [
+          {"tag_name":"v1.0.0","draft":true,"prerelease":false,"assets":[]},
+          {"tag_name":"v0.20.10","draft":false,"prerelease":true,"assets":[
+            {"name":"VoXcribe-0.20.10.zip","state":"uploaded","digest":"sha256:\(hash)"},
+            {"name":"VoXcribe-0.20.10.dmg","state":"uploaded"}]},
+          {"tag_name":"v0.20.9","draft":false,"prerelease":false,"assets":[]},
+          {"tag_name":"v9.0.0/invalid","draft":false,"prerelease":false,"assets":[]}
+        ]
+        """
+      let release = try GitHubRelease.parse(Data(releases.utf8))
+      precondition(release.prerelease && release.newer(than: "0.19.999"))
+      precondition(release.version == "0.20.10" && !release.newer(than: "0.20.10"))
+      precondition(release.page.absoluteString == "https://github.com/lesa80/VoXcribe/releases/tag/v0.20.10")
+      precondition(release.zip?.absoluteString == "https://github.com/lesa80/VoXcribe/releases/download/v0.20.10/VoXcribe-0.20.10.zip")
+      precondition(release.dmg?.lastPathComponent == "VoXcribe-0.20.10.dmg")
+      precondition((try? release.updateInfo(installed: "0.20.9")) == "0.20.10 " + hash)
+      precondition((try? release.updateInfo(installed: "0.21.0")) == "current")
+      let bad = try GitHubRelease.parse(Data(releases.replacingOccurrences(of: hash, with: "invalid").utf8))
+      precondition((try? bad.updateInfo(installed: "0.19.0")) == nil)
+      precondition((try? GitHubRelease.parse(Data("[]".utf8))) == nil)
+      print("PASS GitHub pre-releases, numeric comparison, tag validation, digest and downgrade guard")
+    }
     let folder = URL(fileURLWithPath: CommandLine.arguments[1])
     for address in ["*", "*.test", "http://insecure.test", "meet.test/room", "x@test", "meet.test?x"] {
       precondition((try? JitsiSite(host: address).validated()) == nil)
@@ -157,7 +241,20 @@ import SwiftUI
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     do {
+      let updates = GitHubUpdates(defaults: defaults)
+      precondition(updates.automatic)
+      updates.automatic = false
+      let saved = GitHubUpdates(defaults: defaults)
+      saved.checkIfDue()
+      precondition(!saved.automatic && !saved.checking)
       let first = Recordings(defaults: defaults)
+      precondition(first.includeArtifacts)
+      first.includeArtifacts = false
+      let next = Recordings(defaults: defaults)
+      precondition(!next.includeArtifacts)
+      next.includeArtifacts = true
+      precondition(Recordings(defaults: defaults).includeArtifacts)
+      print("PASS trash includes related files by default and remembers both choices")
       first.cleanupAfterMerge = true
       first.confirm = true
       precondition(first.cleanupAfterMerge && Recordings(defaults: defaults).cleanupAfterMerge)
@@ -418,11 +515,77 @@ import SwiftUI
     let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1,
       windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
       charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+    job.setup = ModelSetup(fromSettings: true)
+    window.sendEvent(esc)
+    precondition(job.setup == nil && session.showingSettings && files.multi)
+    session.settingsEdits?.expanded = true
+    window.sendEvent(esc)
+    precondition(session.settingsEdits?.expanded == false && session.showingSettings)
     window.sendEvent(esc)
     precondition(!session.showingSettings && files.multi)
+    files.search = true
+    files.query = "previous"
+    window.sendEvent(esc)
+    precondition(!files.search && files.query.isEmpty && files.multi)
     window.sendEvent(esc)
     precondition(!files.multi && files.current?.id == saved)
-    print("PASS Esc closes settings before exiting multi-selection")
+    print("PASS Esc closes setup, expanded fields, settings, search and multi-selection in order")
+    files.projectFocus = true
+    job.showAudio(selected)
+    precondition(job.inEditor && files.editing != nil)
+    files.editing?.saving = true
+    window.sendEvent(esc)
+    precondition(files.editing != nil)
+    files.editing?.saving = false
+    files.exporting = true
+    window.sendEvent(esc)
+    precondition(files.editing != nil)
+    files.exporting = false
+    window.sendEvent(esc)
+    precondition(!job.inEditor && files.current?.id == saved && files.projectFocus)
+    window.sendEvent(esc)
+    precondition(!files.projectFocus)
+    files.videoFor = saved
+    files.showMovie(saved)
+    precondition(files.movieEditor != nil)
+    window.sendEvent(esc)
+    precondition(!job.inEditor && files.movieEditor == nil && files.current?.id == saved)
+    files.videoFor = nil
+    job.showing = true
+    job.phase = .complete
+    job.resultURL = transcript
+    job.text = "draft"
+    precondition(job.needsTranscriptSave)
+    window.alphaValue = 0
+    window.orderFrontRegardless()
+    window.sendEvent(esc)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.35))
+    guard let saveSheet = window.attachedSheet else { preconditionFailure("Missing save prompt") }
+    let cancel = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 2,
+      windowNumber: saveSheet.windowNumber, context: nil, characters: "\u{1b}",
+      charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+    saveSheet.sendEvent(cancel)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.35))
+    precondition(window.attachedSheet == nil && job.showing && job.text == "draft")
+    window.orderOut(nil)
+    print("PASS Esc cancels save prompt without losing unsaved transcript text")
+    job.text = ""
+    precondition(!job.needsTranscriptSave)
+    window.sendEvent(esc)
+    precondition(!job.showing && job.resultURL == transcript)
+    job.reset()
+    job.showing = true
+    job.phase = .running
+    window.sendEvent(esc)
+    precondition(!job.showing && job.phase == .running)
+    job.phase = .idle
+    session.phase = .recording
+    job.showLive()
+    window.sendEvent(esc)
+    precondition(!files.showingLive && session.hasActiveRecording)
+    session.reset()
+    precondition(files.current?.id == saved)
+    print("PASS Esc returns from audio, video, transcript and live tracks without stopping active jobs")
     files.forget([saved])
     print("PASS live row, pause, layouts, selection and bulk actions")
     session.transcription.autoTranscribe = false
@@ -434,7 +597,7 @@ import SwiftUI
     let conference = session.conference
     let meetingID = UUID().uuidString
     func send(_ type: String, id: String? = nil) throws -> [String:Any] {
-      let event: [String:Any] = ["type":type, "n":1, "version":"1.4.1", "site":conference.site.key,
+      let event: [String:Any] = ["type":type, "n":1, "version":"1.5.0", "site":conference.site.key,
         "meeting":id ?? meetingID,
         "people":[["id":"self", "name":"Test", "muted":false, "available":true]]]
       let response = conference.receive(try JSONSerialization.data(withJSONObject:event))
@@ -542,6 +705,21 @@ import SwiftUI
     _ = try send("room")
     session.resolveMeetingOffer(room: meetingID, switchToMeeting: true)
     precondition(session.meetingRecording && session.recorder !== second && session.elapsed == 0)
+    let beforePause = session.recorder
+    session.perform(.pause)
+    conference.video.sources = [.screen]
+    precondition(session.phase == .paused && conference.videoCount == 0)
+    session.perform(.resume)
+    let resumed = try send("room")
+    let config = resumed["video"] as? [String: Any]
+    precondition(config?["sources"] as? [String] == ["screen"])
+    precondition(session.phase == .recording && session.recorder === beforePause)
+    conference.video.sources = []
+    let onlyAudio = try send("room")
+    let empty = onlyAudio["video"] as? [String: Any]
+    precondition(empty?["sources"] as? [String] == [] && conference.videoCount == 0)
+    precondition(onlyAudio["token"] as? String == resumed["token"] as? String)
+    print("PASS paused selection, resume and disable last video source without changing audio token")
     try endSyntheticMeeting()
     waitFor { session.exports.isEmpty }
     precondition(session.problem == nil && files.clips.count == 3, session.problem ?? "Missing exports")
@@ -621,7 +799,7 @@ import SwiftUI
     }
     session.sources = [true, false]
     let testTab = ProcessInfo.processInfo.environment["VX_TEST_TAB"] == "1"
-    conference.video = VideoOptions(sources: [.tab, .screen, .cameras, .mine, .speaker], quality: testTab ? 1080 : 720, fps: testTab ? 15 : 5)
+    conference.video = VideoOptions(sources: [], quality: testTab ? 1080 : 720, fps: testTab ? 15 : 5)
     precondition(VideoOptions.restored().sources == conference.video.sources)
     conference.setAuto(true)
     print("PASS status, manual room, stale command, general lock, leave, disabled integration")
@@ -634,6 +812,12 @@ import SwiftUI
     var checkingFiles = false
     let initialWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
     var sawSignal = false
+    var liveStage = 0
+    var changeTime = 0.0
+    var resumedAt = 0.0
+    var speakerCount = 0
+    var liveRecorder: ObjectIdentifier?
+    let allVideo = Set(VideoSource.allCases)
     let end = Date().addingTimeInterval(50)
     Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { _ in
       Task { @MainActor in
@@ -646,6 +830,9 @@ import SwiftUI
           if !seen {
             precondition(conference.people.count == 1 && conference.people.first?.local == true)
             let active = session.recorder
+            precondition(conference.video.sources.isEmpty && conference.videoCount == 0)
+            conference.video.sources = allVideo
+            precondition(session.recorder === active && session.phase == .recording)
             conference.setAuto(false)
             precondition(!session.autoEnabled && session.meetingRecording && session.recorder === active)
             layout(396, 480)
@@ -669,7 +856,8 @@ import SwiftUI
           {
             sawSignal = true
           }
-          if !stopped && sawSignal && session.elapsed >= 1.6 {
+          if !stopped && sawSignal && session.elapsed >= 1.6 && conference.videoCounts[.mine] != nil {
+            print("PASS start without video and enable during meeting")
             stopped = true
             session.perform(.stop)
             precondition(!session.allows(.start) && !session.allows(.stop))
@@ -693,11 +881,42 @@ import SwiftUI
           } else if disabled {
             precondition(!session.autoEnabled)
             manual = true
+            let marker = folder.appendingPathComponent("toggle-video")
+            if liveStage == 0 && FileManager.default.fileExists(atPath: marker.path) {
+              guard let recorder = session.recorder else { preconditionFailure() }
+              liveRecorder = ObjectIdentifier(recorder)
+              changeTime = recorder.seconds
+              precondition(conference.videoCounts[.screen] == 1 && conference.videoCounts[.cameras] == 2)
+              precondition(conference.videoCounts[.speaker] == 1 && conference.videoCounts[.mine] == 1)
+              speakerCount = conference.videoCounts[.speaker]!
+              conference.video.sources = [.speaker]
+              precondition(conference.videoCount == 1 && !conference.tabLive)
+              liveStage = 1
+            } else if liveStage == 1, let recorder = session.recorder, recorder.seconds > changeTime + 1.35 {
+              precondition(ObjectIdentifier(recorder) == liveRecorder && conference.videoCount == speakerCount)
+              resumedAt = recorder.seconds
+              conference.video.sources = allVideo
+              liveStage = 2
+            } else if liveStage == 2, conference.videoCounts[.mine] == 1,
+                      conference.videoCounts[.screen] == 1, conference.videoCounts[.cameras] == 2,
+                      !testTab || conference.tabLive {
+              precondition(session.recorder.map(ObjectIdentifier.init) == liveRecorder && session.phase == .recording)
+              // Toggle twice before the next identical-token heartbeat.
+              conference.video.sources.remove(.mine)
+              conference.video.sources.insert(.mine)
+              precondition(conference.videoCounts[.mine] == nil)
+              liveStage = 3
+            } else if liveStage == 3, conference.videoCounts[.mine] == 1 {
+              liveStage = 4
+              liveRecorder = nil
+              try! Data().write(to: folder.appendingPathComponent("video-restored"))
+              print("PASS source status, live switching and rapid off/on without audio restart")
+            }
           }
         }
         if manual && session.phase == .idle && session.exports.isEmpty && !session.conference.connected {
           precondition(
-            sawSignal && restarted && !session.autoEnabled && !session.hasActiveRecording && !files.showingLive
+            sawSignal && restarted && !session.autoEnabled && !session.hasActiveRecording && !files.showingLive && !job.inEditor
             && files.clips.count == 3 && files.clips.allSatisfy {
               $0.name.range(of: #"^\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2} План отдела"#,
                 options: .regularExpression) != nil
@@ -735,6 +954,21 @@ import SwiftUI
             guard sources == expected,
               Set(clips.filter { $0.source == .cameras }.compactMap(\.participant)) == ["r-Anna", "r-Ivan"]
             else { print("Missing streams", sources); exit(8) }
+            precondition(liveStage == 4)
+            for kind in expected where kind != .speaker {
+              let segments = clips.filter { $0.source == kind && (kind != .cameras || $0.participant == "r-Anna") }
+              guard let before = segments.last(where: { $0.audioSeconds < changeTime }),
+                    let after = segments.first(where: { $0.audioSeconds >= resumedAt - 0.1 }) else {
+                print("Missing video interval", kind, segments, changeTime, resumedAt)
+                exit(10)
+              }
+              let previous = AVURLAsset(url: Export.videoURL(for: latest, suffix: before.suffix))
+              let duration = try await previous.load(.duration).seconds
+              precondition(before.audioSeconds + duration < after.audioSeconds - 0.8)
+              if kind == .mine { precondition(segments.filter { $0.audioSeconds >= resumedAt - 0.1 }.count == 2) }
+            }
+            precondition(!clips.contains { $0.source == .speaker && $0.audioSeconds >= changeTime })
+            print("PASS independent MP4 intervals with audio offsets and an uninterrupted speaker")
             for item in clips {
               let file = Export.videoURL(for: latest, suffix: item.suffix)
               let asset = AVURLAsset(url: file)
@@ -742,14 +976,14 @@ import SwiftUI
               guard let track = streams.first, item.audioSeconds >= 0 else { exit(9) }
               let size = try await track.load(.naturalSize)
               if item.source == .tab {
-                precondition(size.width <= 1920 && size.height <= 1080 && item.audioSeconds < 2)
+                precondition(size.width <= 1920 && size.height <= 1080 && (item.audioSeconds < 2 || item.audioSeconds >= resumedAt - 0.1))
               } else if item.source == .screen {
                 precondition(size == (testTab ? CGSize(width: 1600, height: 900) : CGSize(width: 1280, height: 720)))
               } else { precondition(size.width == 320 && size.height == 180) }
               let reader = AVAssetImageGenerator(asset: asset)
               _ = try await reader.image(at: .zero)
               let duration = try await asset.load(.duration)
-              if item.source == .tab {
+              if item.source == .tab && item.audioSeconds < 2 {
                 reader.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
                 reader.requestedTimeToleranceAfter = reader.requestedTimeToleranceBefore
                 let late = try await reader.image(at: CMTime(seconds: 9, preferredTimescale: 600))

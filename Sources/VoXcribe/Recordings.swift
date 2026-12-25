@@ -134,6 +134,10 @@ struct Clip: Identifiable {
   @Published var hover: URL?
   @Published var query = "" { didSet { sectionsCache = nil } }
   @Published var search = false
+  func closeSearch() {
+    query = ""
+    search = false
+  }
   @Published private(set) var processing: ProcessingTime?
   @Published var merging = false
   @Published var confirm = false
@@ -208,7 +212,9 @@ struct Clip: Identifiable {
   }
   @Published var exporting = false
   @Published var editing: EditSession?
-  @Published var includeArtifacts = false
+  @Published var includeArtifacts: Bool {
+    didSet { defaults.set(includeArtifacts, forKey: "includeArtifacts") }
+  }
   private var drafts: [URL: EditSession] = [:]
   func hideAudio() {
     closeMovie()
@@ -244,6 +250,7 @@ struct Clip: Identifiable {
   }
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
+    includeArtifacts = defaults.object(forKey: "includeArtifacts") as? Bool ?? true
     cleanupAfterMerge = defaults.bool(forKey: "cleanupAfterMerge")
     personalMicrophones = defaults.dictionary(forKey: "personalMicrophones") as? [String: [String: UInt64]] ?? [:]
     let legacy = defaults.dictionary(forKey: "transcripts") as? [String: String] ?? [:]
@@ -413,7 +420,6 @@ struct Clip: Identifiable {
       problem = "Дождитесь завершения сборки видео или отмените её."
       return
     }
-    includeArtifacts = merged != nil
     do { pendingTrash = try RecordingTrash(urls, history: texts, merged: merged) } catch {
       problem = error.localizedDescription + " Недоступную запись можно убрать из списка."
     }

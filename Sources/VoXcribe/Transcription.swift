@@ -342,7 +342,7 @@ import UniformTypeIdentifiers
   }
   // The project and the expanded text editor share pending edits and save changes as a copy.
   func prepareProjectText(_ item: Media, path: URL, archive source: TranscriptArchive, saved: String) {
-    guard !locked, !showing, phase != .preparing, files.current?.id == item.url,
+    guard !locked, !showing, activeReview?.draft.audio != item.url, phase != .preparing, files.current?.id == item.url,
       reply == nil, files.versions(item.url).contains(path) else { return }
     if media?.url == item.url, resultURL == path, phase == .complete {
       if !chat { chat = true }
@@ -377,30 +377,69 @@ import UniformTypeIdentifiers
 
   @Published var activeReview: NormalizationReview?
   @Published var languageWork: LanguageWork?
-  var reopenLanguage: URL?
   @Published var launch: LanguageLaunch?
   @Published var details: LanguageOrigin?
-  func processText(_ action: LanguageLaunch) {
-    guard applyReply() else { return }
-    if modified {
-      let alert = NSAlert()
-      alert.messageText = "Сохранить правки перед обработкой?"
-      alert.addButton(withTitle:"Сохранить копию и продолжить")
-      alert.addButton(withTitle:"Отмена")
-      guard alert.runModal() == .alertFirstButtonReturn else { return }
-      saveText()
-    }
+  // A project command can target a different version from the one loaded for editing.
+  func processText(_ item: Media, normalize: Bool, version: URL? = nil, original: LanguageOrigin? = nil) {
+    guard !locked, phase != .preparing, files.current?.id == item.url,
+          !files.deleting, files.pendingTrash == nil, applyReply() else { return }
     if let work = languageWork {
-      if work.audio == media?.url && work.task == nil {
-        if let draft = work.draft {
-          openReview(draft)
-        } else { launch = work.launch }
-      }
+      if work.audio == item.url && work.task == nil { resumeLanguage(work) }
       else { problem = "Сначала завершите обработку текста для «\(work.audio.lastPathComponent)»." }
       return
     }
-    if !modified && resultURL != nil { launch = action }
+    guard var path = version ?? (media?.url == item.url ? resultURL : nil) ?? files.transcript(item.url),
+          files.versions(item.url).contains(path) else {
+      problem = "Выберите доступную версию транскрипции."
+      return
+    }
+    if path == resultURL && modified {
+      let alert = NSAlert()
+      alert.messageText = "Сохранить правки перед обработкой?"
+      alert.addButton(withTitle:"Сохранить копию и продолжить")
+      alert.addButton(withTitle:"Отмена").keyEquivalent = "\u{1b}"
+      guard alert.runModal() == .alertFirstButtonReturn else { return }
+      saveText()
+      guard !modified, let saved = resultURL else { return }
+      path = saved
+    }
+    guard !pendingEdits(for: path) else {
+      problem = "Сначала сохраните правки выбранной версии транскрипции."
+      return
+    }
+    launch = LanguageLaunch(media: item, source: path, normalize: normalize, original: original)
   }
+
+  func resumeLanguage(_ work: LanguageWork) {
+    guard languageWork === work, work.task == nil, !locked, phase != .preparing, !files.multi,
+          !files.deleting, files.pendingTrash == nil, files.editing?.saving != true, applyReply() else { return }
+    if showing && modified && media?.url == work.audio {
+      problem = "Сначала сохраните правки транскрипции."
+      return
+    }
+    if let draft = work.draft { openReview(draft, media: work.launch.media) }
+    else { launch = work.launch }
+  }
+
+  // Opening a background result must not move the project behind the sheet.
+  // Only switch when the user saves a document or starts reviewing the draft.
+  func revealLanguageResult(for file: URL) {
+    if files.current?.id != file || files.showingLive || files.editing != nil || files.movieEditor != nil {
+      backToList()
+      files.add(file)
+    }
+  }
+
+  func showDocument(_ paths: [URL], for file: URL) {
+    revealLanguageResult(for: file)
+    files.noteDocument(paths, for: file)
+    guard files.current?.id == file else { return }
+    files.projectDocument = paths.first { $0.lastPathComponent.hasSuffix(".artifact.json") }
+    files.projectSection = .documents
+    activeReview = nil
+    artifacts = showing
+  }
+
   @Published var artifacts = false
   var languageOrigin: LanguageOrigin? {
     archive?.normalization.flatMap { try? JSONDecoder().decode(LanguageOrigin.self,from:$0) }
@@ -469,6 +508,16 @@ import UniformTypeIdentifiers
     files.showingLive = true
   }
 
+  var inEditor: Bool {
+    !files.multi && (showing || files.editing != nil || files.movieEditor != nil)
+  }
+  var canReturnToProject: Bool { !files.exporting && files.editing?.saving != true }
+  // A draft in another version or an inactive tab must not block the visible editor.
+  var needsTranscriptSave: Bool {
+    showing && files.editing == nil && files.movieEditor == nil && !artifacts
+      && phase == .complete && (modified || resultURL == nil)
+  }
+
   func backToList() {
     guard files.editing?.saving != true else { return }
     guard applyReply() else { return }
@@ -496,7 +545,7 @@ import UniformTypeIdentifiers
   }
 
   enum Destination {
-    case transcript, documents, generate(Bool), repeatDocument(LanguageOrigin), reviewDraft(LanguageDraft), overview
+    case transcript, documents, overview
   }
 
   func open(_ file: URL, existing: Bool = false, asChat: Bool = true,
@@ -517,7 +566,7 @@ import UniformTypeIdentifiers
     let request = loadID
     let autoRequested = requests.contains { $0.url == file }
     loading = file
-    showing = true
+    showing = destination != .overview
     processing = ProcessingTime()
     phase = .preparing
     Task {
@@ -540,17 +589,7 @@ import UniformTypeIdentifiers
           resultURL = url
           if case .transcript = destination { files.rememberVersion(url, normalized: source.normalization != nil) }
           phase = .complete
-          switch destination {
-          case .documents: artifacts = true
-          case .repeatDocument(let original): processText(LanguageLaunch(false, original: original))
-          case .reviewDraft(let draft): openReview(draft)
-          case .generate(let normalize): processText(LanguageLaunch(normalize))
-          default: break
-          }
-          if reopenLanguage == file, let work = languageWork, work.audio == file {
-            reopenLanguage = nil
-            processText(work.launch)
-          }
+          if case .documents = destination { artifacts = true }
           return
         }
         if case .documents = destination { artifacts = true }

@@ -4,6 +4,20 @@ import Foundation
 @main struct Entry {
   static func main() {
     let args = CommandLine.arguments
+    if args.dropFirst() == ["--check-update"] {
+      Task.detached {
+        do {
+          let release = try await GitHubRelease.fetch()
+          let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+          print(try release.updateInfo(installed: installed ?? ""))
+          exit(0)
+        } catch {
+          FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+          exit(1)
+        }
+      }
+      dispatchMain()
+    }
     if args.count > 1 && ["--asr", "--asr-server"].contains(args[1]) {
       Task.detached {
         do {

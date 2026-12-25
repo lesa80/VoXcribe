@@ -9,6 +9,7 @@ struct ProjectText: View {
   @ViewState private var loaded: TranscriptDocument?
   @ViewState private var issue: String?
   @ViewState private var history = false
+  @ViewState private var generateAfterHistory = false
   @ViewState private var export = false
   @ViewState private var previewFocus = TranscriptFocus()
   @AppStorage("chatEmphasis") private var emphasis = "Слово"
@@ -33,16 +34,15 @@ struct ProjectText: View {
   }
 
   private func generate() {
-    history = false
     if canNormalize, let original {
-      job.open(media.url, existing: true, version: original, destination: .generate(true), keepPlayback: true)
+      job.processText(media, normalize: true, version: original)
     } else { job.open(media.url) }
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       if normalized && !info.drafts.isEmpty {
-        NormalizationShelf(job: job, drafts: info.drafts, project: true).disabled(job.locked)
+        NormalizationShelf(job: job, drafts: info.drafts, media: media).disabled(job.locked)
       }
       if let path {
         if let doc = editable ? job.document : loaded {
@@ -61,9 +61,16 @@ struct ProjectText: View {
           Button(generateTitle, action: generate).actionStyle(.blue).disabled(job.locked)
         }
       }
-    }.sheet(isPresented: $history) {
+    }.sheet(isPresented: $history, onDismiss: {
+      guard generateAfterHistory else { return }
+      generateAfterHistory = false
+      generate()
+    }) {
       VersionHistory(media: media, info: info, normalized: normalized, current: path,
-                     files: files, job: job, title: generateTitle, generate: generate)
+                     files: files, job: job, title: generateTitle) {
+        generateAfterHistory = true
+        history = false
+      }
     }
     .task(id: path) {
       issue = nil
@@ -102,11 +109,11 @@ struct ProjectText: View {
           Button(generateTitle, action: generate).disabled(job.locked)
           if !normalized {
             Button("Нормализовать…") {
-              job.open(media.url, existing: true, version: path, destination: .generate(true), keepPlayback: true)
+              job.processText(media, normalize: true, version: path)
             }.disabled(job.locked)
           }
           Button("Создать документ…") {
-            job.open(media.url, existing: true, version: path, destination: .generate(false), keepPlayback: true)
+            job.processText(media, normalize: false, version: path)
           }.disabled(job.locked)
           Divider()
           Picker("Подсветка", selection: $emphasis) {

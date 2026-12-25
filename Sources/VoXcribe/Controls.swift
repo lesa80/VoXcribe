@@ -127,6 +127,13 @@ extension View {
     modifier(PanelSurface(translucent: translucent))
   }
 
+  func workspacePopover<Panel: View>(isPresented: Binding<Bool>, arrowEdge: Edge = .top,
+                                     @ViewBuilder content: @escaping () -> Panel) -> some View {
+    popover(isPresented: isPresented, arrowEdge: arrowEdge) {
+      content().onExitCommand { isPresented.wrappedValue = false }
+    }
+  }
+
   func settingsPanel() -> some View {
     frame(maxWidth: .infinity, alignment: .leading).controlSurface()
   }

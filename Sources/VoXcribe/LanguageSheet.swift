@@ -2,16 +2,14 @@ import SwiftUI
 
 struct LanguageLaunch: Identifiable {
   let id = UUID()
+  let media: Media
+  let source: URL
   let normalize: Bool
   let original: LanguageOrigin?
-  init(_ normalize: Bool, original: LanguageOrigin? = nil) {
-    self.normalize = normalize
-    self.original = original
-  }
 }
 
 @MainActor final class LanguageWork: ObservableObject {
-  let audio: URL
+  var audio: URL { launch.media.url }
   let launch: LanguageLaunch
   let source: LanguagePlan
   @Published var progress = "Подключение…"
@@ -19,8 +17,9 @@ struct LanguageLaunch: Identifiable {
   var draft: LanguageDraft?
   var result: LanguagePlan.Result?
   var issue = ""
-  init(audio: URL, launch: LanguageLaunch, source: LanguagePlan) {
-    self.audio = audio; self.launch = launch; self.source = source
+  init(launch: LanguageLaunch, source: LanguagePlan) {
+    self.launch = launch
+    self.source = source
   }
 }
 
@@ -40,15 +39,8 @@ struct LanguageProgress: View {
       else {
         Button("Открыть") {
           onOpen()
-          job.files.closeMovie()
-          if job.media?.url == work.audio && job.phase == .complete {
-            job.revealJob()
-            job.processText(work.launch)
-          } else {
-            job.reopenLanguage = work.audio
-            job.open(work.audio,existing:true)
-          }
-        }.disabled(job.locked || job.phase == .preparing)
+          job.resumeLanguage(work)
+        }.disabled(job.locked || job.phase == .preparing || job.files.multi || job.files.editing?.saving == true)
         Button { job.languageWork = nil } label: { Image(systemName:"xmark") }.help("Скрыть. Обработанные блоки останутся в черновике.")
       }
     }.padding(9).background(.blue.opacity(0.08),in:RoundedRectangle(cornerRadius:12))
@@ -78,7 +70,7 @@ struct DictionaryPriority: View {
 struct LanguageSheet: View {
   @Environment(\.workspaceSize) private var workspace
   @ObservedObject var job: Transcription
-  let media: Media
+  private var media: Media { launch.media }
   let launch: LanguageLaunch
   @ObservedObject private var store = LanguageStore.shared
   @Environment(\.dismiss) private var dismiss
@@ -97,6 +89,7 @@ struct LanguageSheet: View {
   @ViewState private var completed: LanguagePlan.Result?
   @ViewState private var additional = ""
   @ViewState private var configure = false
+  @ViewState private var confirmClose = false
   @ViewState private var profileOverride: UUID?
   @StateObject private var edits = LanguageEdits()
   @ViewState private var libraryTab = 0
@@ -112,16 +105,16 @@ struct LanguageSheet: View {
   private var versions: [URL] { job.files.versions(media.url) }
   private var folder: URL { LanguageLibrary.folder.appendingPathComponent("Drafts") }
 
-  init(job: Transcription, media: Media, launch: LanguageLaunch) {
+  init(job: Transcription, launch: LanguageLaunch) {
+    let media = launch.media
     self.job = job
-    self.media = media
     self.launch = launch
     let library = LanguageStore.shared.library
     let preferences = LanguageDialogOptions.load(normalize: launch.normalize)
     let recording = LanguageRecordingOptions.load(media.url, number: media.fileNumber, normalize: launch.normalize)
     let tracks = recording?.tracks.intersection(media.tracks.map(\.id))
       ?? Set(media.tracks.filter { $0.label.hasPrefix(MeetingLabel.prefix) }.map(\.id))
-    var source = job.resultURL?.path ?? ""
+    var source = launch.source.path
     if let recording, recording.openedFrom == source, recording.source != source,
        job.files.versions(media.url).contains(where: { $0.path == recording.source }) {
       source = recording.source
@@ -151,8 +144,12 @@ struct LanguageSheet: View {
   }
 
   private var recordingOptions: LanguageRecordingOptions {
-    LanguageRecordingOptions(fileNumber: media.fileNumber, openedFrom: job.resultURL?.path ?? "",
+    LanguageRecordingOptions(fileNumber: media.fileNumber, openedFrom: launch.source.path,
       source: options.source, tracks: options.singleTracks)
+  }
+
+  private var needsCloseConfirmation: Bool {
+    (stage == 2 && !launch.normalize) || (stage == 0 && !additional.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
 
   var body: some View {
@@ -163,8 +160,10 @@ struct LanguageSheet: View {
         Spacer()
         if task == nil {
           Button("Закрыть") {
-            if !configure || edits.confirmDiscard() { dismiss() }
-          }.actionStyle().controlSize(.large).keyboardShortcut(.cancelAction)
+            guard !configure || edits.confirmDiscard() else { return }
+            if needsCloseConfirmation { confirmClose = true } else { dismiss() }
+          }.actionStyle().controlSize(.large)
+            .keyboardShortcut(configure || stage == 1 ? nil : .cancelAction)
         }
       }
       Divider()
@@ -212,7 +211,7 @@ struct LanguageSheet: View {
         if task != nil {
           Spacer()
           if job.languageWork?.task != nil && !firstOnly {
-            Button("В фоне") { dismiss() }
+            Button("В фоне") { dismiss() }.keyboardShortcut(.cancelAction)
           }
           Button("Остановить") { task?.cancel() }
         } else if configure {
@@ -227,7 +226,7 @@ struct LanguageSheet: View {
                 selected.formIntersection(library.dictionaries.map(\.id))
               } else { choose(prompts[0]) }
             }
-          }
+          }.keyboardShortcut(edits.expanded ? nil : .cancelAction)
         } else if stage == 0 {
           Button("Настройки моделей") {
             profileOverride = preferences.profile
@@ -236,7 +235,7 @@ struct LanguageSheet: View {
           Spacer()
           Button("Проверить запрос") { prepare() }.buttonStyle(.borderedProminent).disabled(options.profile.model.isEmpty)
         } else if stage == 1 {
-          Button("Назад") { stage = 0; issue = "" }
+          Button("Назад") { stage = 0; issue = "" }.keyboardShortcut(.cancelAction)
           Spacer()
           if let completed, resume {
             Button("Открыть правки") {
@@ -261,7 +260,13 @@ struct LanguageSheet: View {
       .onChange(of: recordingOptions) { _, value in
         if !frozen && task == nil && stage == 0 { value.save(media.url, normalize: launch.normalize) }
       }
-      .interactiveDismissDisabled(task != nil || (configure && edits.unsaved)).onDisappear {
+      .alert(stage == 2 ? "Закрыть документ без сохранения?" : "Закрыть окно и удалить разовые указания?",
+             isPresented: $confirmClose) {
+        Button("Вернуться", role: .cancel) {}
+        Button("Закрыть без сохранения", role: .destructive) { dismiss() }
+      }
+      .interactiveDismissDisabled(task != nil || (configure && edits.unsaved) || needsCloseConfirmation)
+      .onDisappear {
         if job.languageWork?.task == nil { task?.cancel() }
       }.onAppear {
         if job.languageWork?.launch.id == launch.id && job.languageWork?.task == nil { job.languageWork = nil }
@@ -275,7 +280,7 @@ struct LanguageSheet: View {
       Button("Выбрать текущие настройки") {
         frozen = false
         options.profile = library.preferred
-        options.source = job.resultURL?.path ?? ""
+        options.source = launch.source.path
         choose(prompts.first { $0.id == options.prompt.id } ?? prompts[0])
       }
     } else {
@@ -411,6 +416,7 @@ struct LanguageSheet: View {
     guard task == nil else { return }
     issue = ""
     let path = URL(fileURLWithPath:options.source)
+    guard !job.pendingEdits(for: path) else { issue = "Сначала сохраните правки выбранной версии."; return }
     guard versions.contains(path) else { issue = "Выберите доступную версию."; return }
     var settings = options
     if stage == 1, let plan {
@@ -466,7 +472,7 @@ struct LanguageSheet: View {
     guard matchesPreview, let source = plan else { return }
     issue = ""
     progress = "Подключение…"
-    let work = LanguageWork(audio:media.url,launch:launch,source:source)
+    let work = LanguageWork(launch: launch, source: source)
     job.languageWork = work
     task = Task {
       defer {
@@ -504,16 +510,15 @@ struct LanguageSheet: View {
     try draft.store()
     work?.draft = draft
     try? FileManager.default.removeItem(at:result.checkpoint)
-    if job.launch?.id == launch.id, job.media?.url == media.url, !job.modified, job.reply == nil {
+    if job.launch?.id == launch.id {
       job.languageWork = nil
-      job.artifacts = false
-      job.activeReview = NormalizationReview(draft:draft,plan:result.plan)
+      job.presentReview(NormalizationReview(draft: draft, plan: result.plan))
       dismiss()
     }
   }
 
   private func save() {
-    guard let result = plan, job.media?.url == media.url, !job.modified, job.reply == nil,
+    guard let result = plan, job.launch?.id == launch.id, !job.files.multi, job.files.editing?.saving != true,
       !job.files.deleting, job.files.pendingTrash == nil else { issue = "Проверьте запись и несохранённые правки."; return }
     do {
       try result.validate()
@@ -526,10 +531,7 @@ struct LanguageSheet: View {
         folder = selected
       }
       let paths = try result.origin.publish(output,beside:media.url,folder:folder == root ? nil : folder)
-      job.files.noteDocument(paths,for:media.url)
-      job.files.projectDocument = paths.first { $0.lastPathComponent.hasSuffix(".artifact.json") }
-      job.files.projectSection = .documents
-      job.artifacts = true
+      job.showDocument(paths, for: media.url)
       if let checkpoint { try? FileManager.default.removeItem(at:checkpoint) }
       dismiss()
     } catch { issue = error.localizedDescription }
