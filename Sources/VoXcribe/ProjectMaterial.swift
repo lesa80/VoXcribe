@@ -57,15 +57,37 @@ struct ColumnHandle: View {
   @Binding var preferred: Double
   let width: CGFloat
   let bounds: ClosedRange<CGFloat>
+  var trailing = false
+  var thickness: CGFloat = 24
   @ViewState private var start: CGFloat?
+  @ViewState private var hovering = false
+
   var body: some View {
-    Divider().frame(width: 24).contentShape(Rectangle())
-      .onHover { over in if over { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() } }
-      .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { drag in
+    let active = hovering || start != nil
+    Rectangle().fill(active ? Color.accentColor.opacity(0.75) : Color(nsColor: .separatorColor))
+      .frame(width: active ? 2 : 1)
+      .overlay {
+        Capsule().fill(active ? Color.accentColor : Color.secondary.opacity(0.5))
+          .frame(width: 4, height: 32)
+      }
+      .frame(width: thickness).contentShape(Rectangle())
+      .onHover { over in
+        hovering = over
+        if over { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() }
+      }
+      .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global).onChanged { drag in
         if start == nil { start = width }
-        preferred = min(bounds.upperBound, max(bounds.lowerBound, (start ?? width) + drag.translation.width))
+        let target = (start ?? width) + drag.translation.width * (trailing ? -1 : 1)
+        preferred = min(bounds.upperBound, max(bounds.lowerBound, target.rounded()))
       }.onEnded { _ in start = nil })
       .onTapGesture(count: 2) { preferred = 0 }
+      .accessibilityElement()
+      .accessibilityLabel("Ширина панели")
+      .accessibilityValue("\(Int(width)) пунктов")
+      .accessibilityAdjustableAction { direction in
+        preferred = min(bounds.upperBound, max(bounds.lowerBound, width + (direction == .increment ? 10 : -10)))
+      }
+      .accessibilityAction(named: "Исходная ширина") { preferred = 0 }
       .help("Потяните, чтобы изменить ширину. Двойной щелчок вернёт исходную ширину.")
   }
 }
@@ -87,7 +109,7 @@ struct MaterialSplit<List: View, Content: View>: View {
             Text(title).font(.title3.bold()).frame(height: 34)
             list({})
           }.frame(width: width)
-          ColumnHandle(preferred: $preferred, width: width, bounds: 205...min(350, area.size.width - 424))
+          ColumnHandle(preferred: $preferred, width: width, bounds: WorkspaceLayout.structureBounds(area.size.width))
         }
         VStack(alignment: .leading, spacing: 10) {
           if width == nil {

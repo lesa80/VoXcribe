@@ -5,6 +5,7 @@ struct FileRow: View {
   @ObservedObject var m: Recordings
   @ObservedObject var job: Transcription
   let clip: Clip
+  var openProject: (() -> Void)?
   var over: Bool { m.hover == clip.id }
   var selected: Bool { m.selection.contains(clip.id) }
   var playing: Bool { m.playing == clip.id }
@@ -84,7 +85,12 @@ struct FileRow: View {
         selected ? Color.blue.opacity(0.13) : (over ? .primary.opacity(0.045) : .clear),
         in: RoundedRectangle(cornerRadius: 13)
       )
-      .help(clip.id.path).onTapGesture { if job.applyReply() { m.select(clip) } }.onHover {
+      .help(clip.id.path).onTapGesture {
+        if job.applyReply() {
+          m.select(clip)
+          if !m.multi { openProject?() }
+        }
+      }.onHover {
         if $0 { m.hover = clip.id } else if over { m.hover = nil }
       }
   }
@@ -120,6 +126,7 @@ struct Library: View {
   let state: Session
   let active: Bool
   let folder: RecordingFolder
+  var openProject: (() -> Void)?
   @FocusState var focus: Bool
   private var footer: some View {
     AppFooter().padding(.horizontal, 18).padding(.bottom, 16)
@@ -188,7 +195,7 @@ struct Library: View {
                   Text(day).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
                     .padding(.horizontal, 12).padding(.top, day == "Сегодня" ? 7 : 14).padding(
                       .bottom, 6)
-                  ForEach(items) { row in FileRow(m: m, job: job, clip: row).onAppear { m.prioritize(row.id) } }
+                  ForEach(items) { row in FileRow(m: m, job: job, clip: row, openProject: openProject).onAppear { m.prioritize(row.id) } }
                 }
               }
             }.padding(.horizontal, 12).padding(.bottom, 8)

@@ -8,6 +8,7 @@ struct RecordingTrash: Identifiable {
     private let modified: Date?
     private let device: NSNumber
     private let inode: NSNumber
+    var fileNumber: UInt64 { inode.uint64Value }
     init(_ url: URL) throws {
       let a = try FileManager.default.attributesOfItem(atPath: url.path)
       guard url.isFileURL, a[.type] as? FileAttributeType == .typeRegular,

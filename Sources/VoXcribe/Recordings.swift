@@ -443,6 +443,7 @@ struct Clip: Identifiable {
   func forget(_ urls: [URL]) {
     if let editor = movieEditor, urls.contains(editor.url) { closeMovie() }
     for url in urls { movieChoices[url] = nil }
+    MovieTitleOverride.remove(urls, from: defaults)
     if let editor = editing, urls.contains(editor.clip.id) {
       editor.stop()
       editing = nil

@@ -373,7 +373,10 @@ struct MeetingControls: View {
 
   private var connection: some View {
     Button {
-      if meeting.connected && state.meetingContext { meeting.showStreams() }
+      if meeting.connected && state.meetingContext {
+        meeting.showStreams()
+        meeting.showMain?()
+      }
       else { meeting.settings() }
     } label: {
       HStack(spacing: 9) {

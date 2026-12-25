@@ -72,6 +72,7 @@ private func preciseTime(_ value: Double) -> String {
 }
 
 struct MoviePane: View {
+  @AppStorage("movieInspectorWidth") private var preferred = 0.0
   @ObservedObject var editor: MovieEditor
   @ObservedObject var job: MovieJob
   let files: Recordings
@@ -83,16 +84,17 @@ struct MoviePane: View {
       VStack(spacing: short ? 5 : 10) {
         if let project = editor.project {
           let wide = area.size.width >= 930
-          let inspectorWidth = min(398, max(332, area.size.width * 0.31))
+          let bounds = 332...max(332, min(560, area.size.width - 598))
+          let inspectorWidth = bounds.fit(preferred, fallback: min(398, area.size.width * 0.31))
           if wide {
-            HStack(alignment: .top, spacing: 18) {
+            HStack(alignment: .top, spacing: 0) {
               VStack(alignment: .leading, spacing: 9) {
                 preview(project, viewWidth: area.size.width - inspectorWidth - 37,
                         heightAvailable: area.size.height, wide: true)
                 Text("Источники видео").font(.headline)
                 sources(project, narrow: true)
               }
-              Divider()
+              ColumnHandle(preferred: $preferred, width: inspectorWidth, bounds: bounds, trailing: true, thickness: 37)
               VStack(alignment: .leading, spacing: 10) {
                 HStack {
                   Text("Оформление").font(.title3.bold())
@@ -567,6 +569,23 @@ private struct MovieSound: View {
 
 private struct MovieOverlayPreview: View {
   @ViewState private var titleOrigin: CGPoint?
+  @ViewState private var resizeOrigin: CGRect?
+  @ViewState private var hoveringTitle = false
+
+  private func handle(_ rect: CGRect, frameWidth: CGFloat, left: Bool) -> some View {
+    RoundedRectangle(cornerRadius: 2)
+      .fill(Color.white).frame(width: 4, height: 16).shadow(radius: 2)
+      .opacity(hoveringTitle || resizeOrigin != nil ? 1 : 0)
+      .frame(width: 14, height: max(18, rect.height * frameWidth * 9 / 16))
+      .contentShape(Rectangle())
+      .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { drag in
+        let base = resizeOrigin ?? rect
+        resizeOrigin = base
+        editor.style.title = MovieHeading.resize(editor.style, from: base, left: left,
+          delta: drag.translation.width / max(1, frameWidth))
+      }.onEnded { _ in resizeOrigin = nil })
+  }
+
   @ObservedObject var player: MoviePlayer
   @ObservedObject var editor: MovieEditor
 
@@ -595,6 +614,10 @@ private struct MovieOverlayPreview: View {
               let y = origin.y + drag.translation.height / max(1, box.size.height * layout.travel.height)
               editor.style.title.position = CGPoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
             }.onEnded { _ in titleOrigin = nil })
+            .overlay(alignment: .leading) { handle(rect, frameWidth: box.size.width, left: true) }
+            .overlay(alignment: .trailing) { handle(rect, frameWidth: box.size.width, left: false) }
+            .onHover { hoveringTitle = $0 }
+            .help("Перетащите плашку, чтобы переместить её, или потяните за край, чтобы изменить ширину.")
             .position(x: rect.midX * box.size.width, y: rect.midY * box.size.height)
         }
       }
@@ -697,15 +720,7 @@ private struct MovieAppearance: View {
               .font(.headline).frame(maxWidth: .infinity, alignment: .leading)
           }.toggleStyle(.switch)
           if style.title.enabled, let heading = editor.project?.heading {
-            VStack(alignment: .leading, spacing: 3) {
-              Text(heading.name).lineLimit(2).help(heading.name)
-              Text(heading.date).foregroundStyle(.secondary)
-            }.font(.callout)
-            HStack(spacing: 14) {
-              anchors($editor.style.title.position).accessibilityLabel("Положение названия и даты")
-              adjustment("Прозрачность", value: $editor.style.title.transparency, range: 0...1)
-            }
-            Text("Плашку можно перетащить прямо на видео.").font(.caption).foregroundStyle(.secondary)
+            titleControls(heading)
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
         if narrow { Divider() }
@@ -774,6 +789,60 @@ private struct MovieAppearance: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(.vertical, 5).padding(.horizontal, 4)
     }
+  }
+
+  private func titleControls(_ heading: MovieHeading) -> some View {
+    let title = $editor.style.title
+    let format = title.format
+    let current = style.title.format
+    let custom = $editor.titleOverride.enabled
+    return VStack(alignment: .leading, spacing: 12) {
+      Picker("Название", selection: custom) {
+        Text("Исходное").tag(false)
+        Text("Своё").tag(true)
+      }.pickerStyle(.segmented)
+      if custom.wrappedValue {
+        TextField("Название для видео", text: Binding(get: { editor.titleOverride.text },
+          set: { editor.titleOverride.text = String($0.prefix(512)) }), axis: .vertical)
+          .lineLimit(2...5)
+          .help("Подпись сохранится для этой записи. Название проекта не изменится.")
+      } else {
+        Text(heading.name).font(.callout).lineLimit(2).help(heading.name)
+      }
+      HStack(spacing: 16) {
+        Toggle("Иконка", isOn: format.icon)
+        Toggle("Дата", isOn: format.date)
+        Toggle("Время", isOn: format.time)
+      }.toggleStyle(.checkbox)
+      Picker("Ширина", selection: format.automatic) {
+        Text("Авто").tag(true)
+        Text("Вручную").tag(false)
+      }.pickerStyle(.segmented)
+      adjustment(current.automatic ? "Максимальная ширина" : "Ширина плашки",
+                 value: format.width, range: MovieTitleFormat.widthRange)
+      if style.sideChat && current.width > 1 - style.chatWidth {
+        Text("Чат ограничивает ширину до \(Int(((1 - style.chatWidth) * 100).rounded())) % кадра.")
+          .font(.callout).foregroundStyle(.secondary)
+      }
+      Picker("Длинное название", selection: format.overflow) {
+        ForEach(MovieTitleFormat.Overflow.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+      }
+      if current.overflow == .wrap {
+        Picker("Максимум строк", selection: format.lines) {
+          ForEach(1...3, id: \.self) { Text(String($0)).tag($0) }
+        }.pickerStyle(.segmented)
+      }
+      Picker("Многоточие", selection: format.cut) {
+        ForEach(MovieTitleFormat.Cut.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+      }
+      adjustment("Масштаб плашки", value: format.scale, range: MovieTitleFormat.scaleRange)
+      adjustment("Прозрачность фона", value: title.transparency, range: 0...1)
+      HStack(spacing: 12) {
+        anchors(title.position).accessibilityLabel("Положение названия и даты")
+        Text("Перетаскивайте плашку в кадре. Потяните за левый или правый край, чтобы изменить ширину.")
+          .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
+    }.controlSize(.regular)
   }
 
   private func anchors(_ position: Binding<CGPoint>) -> some View {

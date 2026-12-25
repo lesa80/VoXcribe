@@ -176,6 +176,7 @@ private struct SourceRow: View {
 private struct RecordingActions: View {
   @ObservedObject var state: Session
   let compact: Bool
+  var strip: RecorderControls.Surface?
 
   private var symbol: String {
     if state.meetingContext { return state.conference.lost ? "wifi.exclamationmark" : "person.2.fill" }
@@ -245,7 +246,53 @@ private struct RecordingActions: View {
     .help(command == .recordNow ? "Записывать до нажатия «Стоп», затем снова ждать речь" : title)
   }
 
+  @ViewBuilder private var stripActions: some View {
+    if state.busy || state.pendingAutoStop != nil {
+      ProgressView().controlSize(.small).frame(width: 30).help(caption)
+    } else if state.waiting && state.phase == .recording {
+      action(.recordNow, tint: .accentColor, iconOnly: true)
+      action(.pause, iconOnly: true)
+    } else if state.capturing && !state.waiting {
+      action(state.recordingCommand, tint: state.phase == .paused ? .accentColor : nil, iconOnly: true)
+      action(.stop, tint: .red, iconOnly: true)
+    } else {
+      action(state.recordingCommand, tint: .accentColor, iconOnly: true)
+    }
+  }
+
+  private var stripView: some View {
+    HStack(spacing: 5) {
+      HStack(spacing: 6) {
+        if strip == .widget {
+          Image(systemName: "line.3.horizontal").foregroundStyle(.secondary).font(.caption)
+        }
+        HStack(spacing: 4) {
+          Circle().fill(color).frame(width: 7, height: 7)
+          Text(clockText(state.elapsed))
+            .font(.system(size: 15, weight: .semibold, design: .rounded)).monospacedDigit()
+            .lineLimit(1).fixedSize()
+        }.accessibilityElement(children: .combine)
+          .accessibilityLabel(caption + " · " + clockText(state.elapsed))
+        CompactLevels(state: state, meeting: state.conference)
+      }.frame(maxWidth: .infinity).frame(height: 46)
+        .overlay { if strip == .widget { WidgetDragArea() } }
+        .help(strip == .widget ? caption + " · Перетащите виджет за таймер" : caption)
+      stripActions
+      RecorderSizeButton(compact: strip == .widget ? $state.recorderWidgetCompact : $state.recorderSidebarCompact)
+        .overlay(alignment: .topTrailing) {
+          if state.meetingOffer != nil || (state.recovery != nil && state.phase == .idle) {
+            Circle().fill(.orange).frame(width: 8, height: 8).allowsHitTesting(false)
+          }
+        }
+      RecorderWidgetButton(state: state)
+    }.controlSize(.regular).padding(.horizontal, 10).frame(height: RecorderControls.stripHeight)
+  }
+
   var body: some View {
+    if strip != nil { stripView } else { fullView }
+  }
+
+  private var fullView: some View {
     GeometryReader { bounds in
       if compact && !state.busy && state.phase == .idle {
         Button { state.perform(state.recordingCommand) } label: {
@@ -392,7 +439,88 @@ private struct SourcePanel: View {
   }
 }
 
+private struct CompactLevels: View {
+  @ObservedObject var state: Session
+  @ObservedObject var meeting: Conference
+
+  private func row(_ name: String, symbol: String, tint: Color, enabled: Bool, bars: [CGFloat]) -> some View {
+    HStack(spacing: 3) {
+      Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).frame(width: 14)
+      SignalView(bars: enabled && state.phase == .recording ? Array(bars.suffix(20)) : Array(repeating: 0, count: 20),
+                 tint: enabled ? tint : .secondary, name: name, height: 12)
+    }.foregroundStyle(enabled ? tint : Color.secondary)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(name + (enabled ? "" : " выключен"))
+  }
+
+  var body: some View {
+    let mic = state.meetingContext ? meeting.options.own : state.sources[0]
+    let system = state.meetingContext ? meeting.options.backup : state.sources[1]
+    VStack(spacing: 2) {
+      row("Микрофон", symbol: mic ? "mic.fill" : "mic.slash.fill", tint: .blue,
+          enabled: mic, bars: state.meters.waveforms[0].bars)
+      if state.meetingContext {
+        let tracks = meeting.meters.filter { $0.key != "self" }.values
+        let bars = (Waveform.width - 20..<Waveform.width).map { i in
+          tracks.reduce(CGFloat.zero) { max($0, $1.wave.bars[i]) }
+        }
+        row("Участники встречи", symbol: "person.2.fill", tint: .teal, enabled: true, bars: bars)
+      }
+      let waiting = state.meters.waitingForSystemAudio && system
+      row("Система", symbol: !system || waiting ? "speaker.slash.fill" : "speaker.wave.2.fill",
+          tint: waiting ? .orange : .purple, enabled: system, bars: state.meters.waveforms[1].bars)
+    }.frame(minWidth: 32, maxWidth: .infinity)
+  }
+}
+
+struct RecorderControls: View {
+  enum Surface { case sidebar, widget }
+  @ObservedObject var state: Session
+  let wave: CGFloat
+
+  var surface: Surface = .sidebar
+  static let stripHeight: CGFloat = 56
+  var body: some View {
+    let compact = surface == .widget ? state.recorderWidgetCompact : state.recorderSidebarCompact
+    if compact {
+      if surface == .widget {
+        RecordingActions(state: state, compact: true, strip: surface)
+      } else {
+        RecordingActions(state: state, compact: true, strip: surface)
+          .controlSurface(translucent: true).padding(.horizontal, 7).padding(.vertical, 8)
+      }
+    } else {
+      expanded
+    }
+  }
+
+  private var expanded: some View {
+    let blocked = state.asking || state.busy || state.pendingAutoStop != nil
+    return VStack(spacing: 0) {
+      HStack(spacing: 6) {
+        RecordingActions(state: state, compact: true).disabled(blocked)
+        if surface == .sidebar { RecorderSizeButton(compact: $state.recorderSidebarCompact) }
+        RecorderWidgetButton(state: state)
+      }.padding(.horizontal, 14).padding(.top, 8)
+      ScrollView {
+        VStack(spacing: 12) {
+          if let room = state.meetingOffer { MeetingOffer(state: state, room: room) }
+          if state.recovery != nil && state.phase == .idle {
+            Button("Восстановить незавершённую запись") { state.recover() }.actionStyle()
+          }
+          SourcePanel(state: state, filter: state.appFilter, meeting: state.conference, compact: true, wave: wave)
+          if state.conference.options.available {
+            MeetingControls(meeting: state.conference, state: state, compact: true)
+          }
+        }.padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 12)
+          .disabled(blocked)
+      }.scrollBounceBehavior(.basedOnSize)
+    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+  }
+}
+
 struct Widget: View {
+  @AppStorage("workspaceSidebarWidth") private var sidebarWidth = 0.0
   static let breakpoint = WorkspaceLayout.pairWidth
   @ObservedObject var files: Recordings
   @ObservedObject var state: Session
@@ -411,7 +539,7 @@ struct Widget: View {
   }
   private var workspace: some View {
     GeometryReader { g in
-      let layout = WorkspaceLayout(size: g.size, compact: state.hideLibrary)
+      let layout = WorkspaceLayout(size: g.size, compact: state.hideLibrary, preferred: sidebarWidth)
       let editor = !files.multi && (job.showing || files.editing != nil || files.movieEditor != nil)
       if state.showingSettings, let edits = state.settingsEdits {
         SettingsView(
@@ -421,26 +549,23 @@ struct Widget: View {
             ? state.status + " · " + clockText(state.elapsed) : nil
         ) { state.closeSettings() }
       } else if layout.compact {
-        CaptureDeck(state: state, height: g.size.height, stacked: false)
+        if state.recorderSidebarCompact {
+          VStack(spacing: 0) {
+            RecorderControls(state: state, wave: 16)
+            Library(m: files, job: job, state: state, active: state.hasActiveRecording,
+                    folder: state.recordingFolder, openProject: state.showRecordings)
+          }.onChange(of: editor || files.showingLive) { _, showing in
+            if showing { state.showRecordings?() }
+          }
+        } else {
+          CaptureDeck(state: state, height: g.size.height, stacked: false)
+        }
       } else {
         HStack(spacing: 0) {
-          if !editor && (!files.projectFocus || files.multi || files.showingLive || files.current == nil) {
+          if !layout.compact && !editor && (!files.projectFocus || files.multi || files.showingLive || files.current == nil) {
             VStack(spacing: 0) {
               if !files.multi {
-                ScrollView {
-                  VStack(spacing: 12) {
-                    RecordingActions(state: state, compact: true)
-                    if let room = state.meetingOffer { MeetingOffer(state: state, room: room) }
-                    if state.recovery != nil && state.phase == .idle {
-                      Button("Восстановить незавершённую запись") { state.recover() }.actionStyle()
-                    }
-                    SourcePanel(state: state, filter: state.appFilter, meeting: state.conference, compact: true, wave: g.size.height < 725 ? 16 : 28)
-                    if state.conference.options.available {
-                      MeetingControls(meeting: state.conference, state: state, compact: true)
-                    }
-                  }.padding(.horizontal, 14).padding(.vertical, 12)
-                    .disabled(state.asking || state.busy || state.pendingAutoStop != nil)
-                }.scrollBounceBehavior(.basedOnSize)
+                RecorderControls(state: state, wave: g.size.height < 725 ? 16 : 28)
                   .frame(maxHeight: max(240, g.size.height - (state.hasActiveRecording ? 188 : 159)))
                   .fixedSize(horizontal: false, vertical: true)
               }
@@ -450,7 +575,7 @@ struct Widget: View {
               .background(LinearGradient(colors: [.blue.opacity(0.055), .cyan.opacity(0.08), .indigo.opacity(0.12)],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
               .background(Color(nsColor: .windowBackgroundColor))
-            Divider()
+            ColumnHandle(preferred: $sidebarWidth, width: layout.sidebar, bounds: layout.sidebarBounds, thickness: 10)
           }
           VStack(spacing: 0) {
             WorkspaceBar(state: state, job: job, files: files, movie: files.movieJob, editor: editor)
@@ -549,6 +674,8 @@ private struct CaptureDeck: View {
     }()
     return VStack(spacing: spacing) {
       TimerDisplay(state: state, small: small)
+        .overlay(alignment: .topLeading) { RecorderSizeButton(compact: $state.recorderSidebarCompact) }
+        .overlay(alignment: .topTrailing) { RecorderWidgetButton(state: state) }
       if let offer { MeetingOffer(state: state, room: offer) }
       if state.recovery != nil && state.phase == .idle {
         Button("Восстановить незавершённую запись") { state.recover() }.actionStyle()

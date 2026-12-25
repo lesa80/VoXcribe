@@ -23,57 +23,62 @@ struct VoicePopover: View {
     Button { open.toggle() } label: {
       Label("Дорожки и участники", systemImage: "sidebar.left")
     }.actionStyle().popover(isPresented: $open) {
-      VoiceList(voices: doc.voices, media: media, files: files, focus: focus, editing: editing, onJump: { open = false })
-        .frame(width: 285, height: min(420, CGFloat(doc.voices.count) * 108 + 46)).padding(12)
+      VoiceList(doc: doc, media: media, files: files, focus: focus, editing: editing, onJump: { open = false })
+        .frame(width: 285, height: min(420, CGFloat(doc.voices.count) * 84 + 46)).padding(12)
     }
   }
 }
 
 struct VoiceList: View {
-  let voices: [TranscriptDocument.Voice]
+  let doc: TranscriptDocument
   let media: Media
   let files: Recordings
-  var focus: TranscriptFocus?
+  @ObservedObject var focus: TranscriptFocus
   var editing = false
   var onJump: (() -> Void)?
 
   var body: some View {
-    ScrollView {
-      LazyVStack(alignment: .leading, spacing: 8) {
-        if focus != nil {
-          let silent = voices.filter { $0.turns.isEmpty }
-          ForEach(voices.filter { !$0.turns.isEmpty }) { voice in
-            badge(voice)
+    let active = doc.voiceID(for: focus.chatRow)
+    let selected = focus.selectedRow.flatMap { doc.rows.indices.contains($0) ? doc.rows[$0].turn : nil }
+    let silent = doc.voices.filter { $0.turns.isEmpty }
+    ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 8) {
+          ForEach(doc.voices.filter { !$0.turns.isEmpty }) { voice in
+            VoiceBadge(voice: voice, media: media, active: active == voice.id,
+                       sounding: active == voice.id && focus.chatHit != nil,
+                       controls: VoiceArrows(voice: voice, clock: files.playhead, url: media.url,
+                                             editing: editing, selected: selected) { turn in
+                files.seek(media.url, to: turn.start)
+                focus.follow(turn: turn)
+                onJump?()
+              })
           }
           if !silent.isEmpty {
             Text("Дорожки без реплик").font(.headline).foregroundStyle(.secondary)
-              .padding(.top, silent.count == voices.count ? 0 : 12)
+              .padding(.top, silent.count == doc.voices.count ? 0 : 12)
               .accessibilityAddTraits(.isHeader)
-            ForEach(silent) { voice in badge(voice) }
+            ForEach(silent) { voice in
+              VoiceBadge(voice: voice, media: media, active: active == voice.id)
+            }
           }
-        } else {
-          ForEach(voices) { voice in badge(voice) }
-        }
-      }.padding(.trailing, 3)
-    }
-  }
-
-  private func badge(_ voice: TranscriptDocument.Voice) -> some View {
-    VoiceBadge(voice: voice, media: media, clock: files.playhead, editing: editing, navigable: focus != nil && !voice.turns.isEmpty) { turn in
-      files.seek(media.url, to: turn.start)
-      focus?.follow(turn: turn)
-      onJump?()
+        }.padding(.trailing, 3)
+      }
+      .onChange(of: focus.selectedRow, initial: true) { _, row in
+        if let id = doc.voiceID(for: row) { proxy.scrollTo(id) }
+      }
     }
   }
 }
 
-private struct VoiceBadge: View {
+struct VoiceBadge: View {
   let voice: TranscriptDocument.Voice
   let media: Media
-  @ObservedObject var clock: TranscriptPlayhead
-  let editing: Bool
-  let navigable: Bool
-  let jump: (TranscriptDocument.Voice.Turn) -> Void
+  var active = false
+  var sounding = false
+  var controls: VoiceArrows?
+  @ViewState private var hovering = false
+  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
   private var track: Int? {
     if case .track(let index) = voice.id { return index }
@@ -86,9 +91,8 @@ private struct VoiceBadge: View {
   }
   var body: some View {
     let color = voiceColor(track: track, name: voice.name, media: media)
-    let time = clock.hasPosition(media.url) ? clock.position(media.url) : nil
-    let near = voice.neighbors(at: time)
-    let active = near.active != nil
+    let navigable = controls != nil
+    let showControls = navigable && (hovering || voiceOver)
     let shape = RoundedRectangle(cornerRadius: 12)
     HStack(spacing: 6) {
       if let track, media.tracks.indices.contains(track), media.tracks[track].label.hasPrefix(MeetingLabel.prefix) {
@@ -99,20 +103,41 @@ private struct VoiceBadge: View {
         Image(systemName: voice.name == "Микрофон" ? "mic" : "waveform").foregroundStyle(color).frame(width: 21)
       }
       VStack(alignment: .leading, spacing: 4) {
-        Text(voice.name).font(.callout.weight(.semibold)).lineLimit(2).help(voice.name)
-        Text(summary).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-        if navigable {
-          HStack(spacing: 10) {
-            arrow("chevron.left", "Предыдущая реплика", near.previous)
-            arrow("chevron.right", "Следующая реплика", near.next)
-            if active { Image(systemName: "speaker.wave.2.fill").foregroundStyle(color) }
-          }
+        HStack(spacing: 4) {
+          Text(voice.name).font(.callout.weight(.semibold)).lineLimit(2).help(voice.name)
+          if sounding { Image(systemName: "speaker.wave.2.fill").foregroundStyle(color) }
         }
+        ZStack(alignment: .leading) {
+          Text(summary).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            .opacity(showControls ? 0 : 1)
+          if showControls { controls }
+        }.frame(minHeight: navigable ? 32 : nil, alignment: .leading)
       }
       Spacer(minLength: 0)
     }
     .padding(9).frame(minHeight: 56).background(color.opacity(active ? 0.19 : 0.10), in: shape)
       .overlay(shape.strokeBorder(color.opacity(active ? 0.65 : 0), lineWidth: 1).allowsHitTesting(false))
+      .contentShape(shape)
+      .onHover { hovering = $0 }
+      .accessibilityAddTraits(active ? .isSelected : [])
+  }
+}
+
+struct VoiceArrows: View {
+  let voice: TranscriptDocument.Voice
+  @ObservedObject var clock: TranscriptPlayhead
+  let url: URL
+  let editing: Bool
+  let selected: TranscriptDocument.Voice.Turn?
+  let jump: (TranscriptDocument.Voice.Turn) -> Void
+
+  var body: some View {
+    let time = selected?.start ?? (clock.hasPosition(url) ? clock.position(url) : nil)
+    let near = voice.neighbors(at: time)
+    HStack(spacing: 10) {
+      arrow("chevron.left", "Предыдущая реплика", near.previous)
+      arrow("chevron.right", "Следующая реплика", near.next)
+    }
   }
 
   private func arrow(_ symbol: String, _ title: String, _ turn: TranscriptDocument.Voice.Turn?) -> some View {

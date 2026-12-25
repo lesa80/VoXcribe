@@ -16,6 +16,7 @@ extension NSColor {
 final class TimedTextView: NSTextView {
   var jump: ((Int) -> Bool)?
   var manual: (() -> Void)?
+  var selectRow: (() -> Void)?
   var version: UUID?
   var emphasis = [NSRange]()
   var lastPhrase: NSRange?
@@ -57,6 +58,7 @@ final class TimedTextView: NSTextView {
     }
     super.mouseDown(with: event)
     if isEditable || selectedRange().length > 0 { manual?() }
+    else if event.clickCount == 1 { selectRow?() }
   }
 
   func show(_ doc: TranscriptDocument, row: TranscriptDocument.Row? = nil) {
@@ -189,6 +191,7 @@ struct ChatBody: NSViewRepresentable {
   let hits: [TranscriptDocument.Hit]
   let seek: (Double) -> Void
   let manual: () -> Void
+  let selectRow: () -> Void
   func makeNSView(context: Context) -> TimedTextView {
     let view = TimedTextView(editable: false)
     view.isVerticallyResizable = false
@@ -198,6 +201,7 @@ struct ChatBody: NSViewRepresentable {
   func updateNSView(_ view: TimedTextView, context: Context) {
     view.show(doc, row: row)
     view.manual = manual
+    view.selectRow = selectRow
     view.jump = { index in
       guard let cue = row.cues.first(where: { NSLocationInRange(row.body.location+index, $0.range) }) else { return false }
       seek(cue.start)

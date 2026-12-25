@@ -125,6 +125,11 @@ struct TranscriptDocument {
     let changes: [Change]
     let cues: [Cue]
 
+    var turn: Voice.Turn? {
+      guard let start = cues.first?.start else { return nil }
+      return Voice.Turn(row: id, start: start, end: cues.map(\.end).max() ?? start)
+    }
+
     func replacingBody(in text: String, with replacement: String) -> String? {
       guard let sourceBody, let range = Range(sourceBody, in: text),
         text[range].utf8.elementsEqual(clean.utf8) else { return nil }
@@ -173,6 +178,15 @@ struct TranscriptDocument {
   private(set) var changes = [Change]()
   private(set) var cues = [Cue]()
   private var maxEnds = [Double]()
+
+  func voiceID(for row: Int?) -> Voice.ID? {
+    guard let row, rows.indices.contains(row) else { return nil }
+    let message = rows[row]
+    if let track = message.track, voices.indices.contains(track), voices[track].id == .track(track) {
+      return .track(track)
+    }
+    return .label(message.label)
+  }
 
   func active(at time: Double) -> [Hit] {
     var lo = 0, hi = cues.count
@@ -366,7 +380,7 @@ struct TranscriptDocument {
     var extras = [String:Int]()
     for row in rows where !row.removed {
       // TXT stamps round to milliseconds. Seek to the precise first cue to activate the right row.
-      guard let start = row.cues.first?.start, start.isFinite, start >= 0, start <= archive.duration else { continue }
+      guard let turn = row.turn, turn.start.isFinite, turn.start >= 0, turn.start <= archive.duration else { continue }
       let index: Int
       if let track = row.track, labels.indices.contains(track) {
         index = track
@@ -377,8 +391,7 @@ struct TranscriptDocument {
         extras[row.label] = index
         voices.append(Voice(id: .label(row.label), name: row.label.isEmpty ? "Запись" : row.label))
       }
-      let end = row.cues.map(\.end).max() ?? start
-      voices[index].turns.append(.init(row: row.id, start: start, end: end))
+      voices[index].turns.append(turn)
       for cue in row.cues { voices[index].seconds += max(0, cue.end - cue.start) }
     }
     for index in voices.indices {

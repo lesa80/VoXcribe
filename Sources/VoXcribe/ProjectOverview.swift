@@ -149,7 +149,13 @@ struct ProjectOverview: View {
             if let media = summary?.media {
               VStack(alignment: .leading) {
                 Text("Участники · \(people.count)").font(.title3.bold())
-                VoiceList(voices: people, media: media, files: files)
+                ScrollView {
+                  LazyVStack(spacing: 8) {
+                    ForEach(people) { voice in
+                      VoiceBadge(voice: voice, media: media)
+                    }
+                  }.padding(.trailing, 3)
+                }
               }.frame(width: 340, height: min(460, CGFloat(people.count) * 82 + 46)).padding()
             }
           }
@@ -221,7 +227,7 @@ struct ProjectOverview: View {
             }
           }
         }.frame(width: menuWidth)
-        ColumnHandle(preferred: $preferred, width: menuWidth, bounds: 210...min(330, width - 424))
+        ColumnHandle(preferred: $preferred, width: menuWidth, bounds: WorkspaceLayout.menuBounds(width))
       }
       VStack(alignment: .leading, spacing: 10) {
         if let media = info.media { pane(active, info, media).id(active) }

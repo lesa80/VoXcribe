@@ -67,6 +67,7 @@ struct ProjectText: View {
     }
     .task(id: path) {
       issue = nil
+      previewFocus.clearSelection()
       loaded = nil
       guard let path else { return }
       let labels = info.tracks, duration = media.duration
@@ -89,7 +90,7 @@ struct ProjectText: View {
 
   private func conversation(_ doc: TranscriptDocument, path: URL) -> some View {
     MaterialSplit(title: "Дорожки") { close in
-      VoiceList(voices: doc.voices, media: media, files: files, focus: focus,
+      VoiceList(doc: doc, media: media, files: files, focus: focus,
                 editing: editable && job.reply != nil, onJump: close)
     } content: {
       HStack(spacing: 8) {

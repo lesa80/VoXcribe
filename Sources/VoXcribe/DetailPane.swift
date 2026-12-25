@@ -149,6 +149,7 @@ private struct EditStatus: View {
 }
 
 struct TranscriptView: View {
+  @AppStorage("transcriptInspectorWidth") private var preferred = 0.0
   @ObservedObject var job: Transcription
   let width: CGFloat
   var body: some View {
@@ -177,14 +178,16 @@ struct TranscriptView: View {
       } else if job.phase == .complete {
         let clock = job.files.playhead
         let wide = width >= 895 && job.resultURL != nil
-        HStack(spacing: 18) {
+        let bounds = 250...max(250, min(480, width - 619))
+        let inspector = bounds.fit(preferred, fallback: 276)
+        HStack(spacing: 0) {
           VStack(alignment: .leading, spacing: 0) {
-            TranscriptActions(job: job, media: media, width: wide ? width - 313 : width, inspector: wide)
+            TranscriptActions(job: job, media: media, width: wide ? width - inspector - 37 : width, inspector: wide)
             transcriptText(media, clock)
           }
           if wide {
-            Divider()
-            TranscriptInspector(job: job, files: job.files, media: media).frame(width: 276)
+            ColumnHandle(preferred: $preferred, width: inspector, bounds: bounds, trailing: true, thickness: 37)
+            TranscriptInspector(job: job, files: job.files, media: media).frame(width: inspector)
           }
         }
       } else if let request = job.requests.first(where: { $0.url == media.url }) {

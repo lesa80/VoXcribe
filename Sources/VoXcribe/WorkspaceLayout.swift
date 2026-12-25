@@ -3,19 +3,35 @@ import CoreGraphics
 struct WorkspaceLayout: Equatable {
   static let projectInset: CGFloat = 22
   static let pairWidth: CGFloat = 842
+  static func structureBounds(_ width: CGFloat) -> ClosedRange<CGFloat> {
+    205...max(205, min(width - 424, 520))
+  }
+  static func menuBounds(_ width: CGFloat) -> ClosedRange<CGFloat> {
+    210...max(210, min(width - 424, 520))
+  }
   static func voiceWidth(_ width: CGFloat, preferred: CGFloat = 0) -> CGFloat? {
     guard width >= 630 else { return nil }
-    return min(width - 424, 350, max(205, preferred > 0 ? preferred : min(280, (width * 0.30).rounded())))
+    return structureBounds(width).fit(preferred, fallback: min(280, (width * 0.30).rounded()))
   }
   static func menuWidth(_ width: CGFloat, preferred: CGFloat = 0) -> CGFloat? {
     guard width >= 640 else { return nil }
-    return min(width - 424, 330, max(210, preferred > 0 ? preferred : min(270, (width * 0.22).rounded())))
+    return menuBounds(width).fit(preferred, fallback: min(270, (width * 0.22).rounded()))
   }
   let sidebar: CGFloat
+  let sidebarBounds: ClosedRange<CGFloat>
   let compact: Bool
-  init(size: CGSize, compact: Bool) {
+  init(size: CGSize, compact: Bool, preferred: CGFloat = 0) {
     self.compact = compact || size.width < Self.pairWidth
-    sidebar = self.compact ? size.width : min(414, max(314, (size.width * 0.30).rounded()))
+    sidebarBounds = 314...max(314, min(620, size.width - 528))
+    sidebar = self.compact ? size.width :
+      sidebarBounds.fit(preferred, fallback: min(414, (size.width * 0.30).rounded()))
+  }
+}
+
+extension ClosedRange where Bound == CGFloat {
+  func fit(_ preferred: CGFloat, fallback: CGFloat) -> CGFloat {
+    let value = preferred > 0 && preferred.isFinite ? preferred : fallback
+    return Swift.min(upperBound, Swift.max(lowerBound, value))
   }
 }
 

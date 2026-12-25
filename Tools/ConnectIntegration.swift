@@ -7,6 +7,39 @@ import SwiftUI
 @main struct Integration {
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    do {
+      let labels = ["Анна", "Илья", "Ирина"]
+      let archive = TranscriptArchive(engine: "test", duration: 12, segments: [
+        Chunk(time: 1, end: 9, track: 0, label: labels[0], text: "Первый голос"),
+        Chunk(time: 2, end: 6, track: 1, label: labels[1], text: "Второй голос"),
+        Chunk(time: 3, end: 5, track: 2, label: labels[2], text: "Третий голос")
+      ])
+      let doc = TranscriptDocument(archive: archive, text: archive.original, labels: labels, review: false)
+      let clock = TranscriptPlayhead()
+      let url = URL(fileURLWithPath: "/tmp/voice-focus.m4a")
+      let focus = clock.focus
+      clock.bind(doc, to: url)
+      clock.move(to: 4, url: url)
+      precondition(focus.hits.count == 3 && focus.chatHit?.row == 2 && doc.voiceID(for: focus.chatRow) == .track(2))
+      focus.select(row: 0)
+      precondition(clock.position(url) == 4 && focus.chatHit?.row == 0 && doc.voiceID(for: focus.chatRow) == .track(0))
+      clock.move(to: 4.25, url: url)
+      precondition(focus.chatRow == 0)
+      focus.follow(turn: doc.voices[1].turns[0])
+      precondition(focus.chatHit?.row == 1 && doc.voiceID(for: focus.chatRow) == .track(1))
+      clock.move(to: 6, url: url)
+      precondition(focus.chatRow == 0)
+      focus.select(row: 2)
+      precondition(focus.chatRow == 2 && focus.chatHit == nil)
+      focus.follow()
+      precondition(focus.chatRow == 0)
+      clock.move(to: 10, url: url)
+      precondition(focus.chatRow == nil && doc.voiceID(for: focus.chatRow) == nil)
+      focus.select(row: 1)
+      clock.bind(nil, to: nil)
+      precondition(focus.chatRow == nil)
+      print("PASS single chat and participant focus across overlapping voices, selection, jumps and document changes")
+    }
     let folder = URL(fileURLWithPath: CommandLine.arguments[1])
     for address in ["*", "*.test", "http://insecure.test", "meet.test/room", "x@test", "meet.test?x"] {
       precondition((try? JitsiSite(host: address).validated()) == nil)
@@ -125,6 +158,73 @@ import SwiftUI
     func layout(_ width: CGFloat, _ height: CGFloat) {
       host.frame = NSRect(x: 0, y: 0, width: width, height: height)
       host.layoutSubtreeIfNeeded()
+    }
+    do {
+      let workspace = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 580),
+        styleMask: [.titled, .miniaturizable], backing: .buffered, defer: true)
+      session.recorderWidgetEnabled = false
+      session.recorderWidgetCompact = false
+      let panel = RecorderWindow(state: session)
+      session.recorderSidebarCompact = true
+      layout(396, 480)
+      layout(1320, 790)
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      precondition(panel.window == nil)
+      session.recorderSidebarCompact = false
+      session.recorderWidgetEnabled = true
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      guard let detached = panel.window else { preconditionFailure("Missing recorder window") }
+      precondition(detached.parent == nil && detached.isVisible)
+      precondition(detached is NSPanel && detached.styleMask.contains(.nonactivatingPanel))
+      precondition(!detached.styleMask.contains(.miniaturizable) && !detached.hidesOnDeactivate && !detached.canHide)
+      precondition(!detached.isOpaque && detached.backgroundColor.alphaComponent == 0)
+      precondition(detached.collectionBehavior.contains(.stationary))
+      precondition(session.recorderWidgetEnabled)
+      precondition(detached.level == .floating && detached.collectionBehavior.contains(.canJoinAllSpaces))
+      workspace.makeKeyAndOrderFront(nil)
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      precondition(workspace.isVisible && panel.window === detached && detached.isVisible)
+      workspace.orderOut(nil)
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      precondition(detached.isVisible)
+      let frame = detached.frame
+      session.recorderSidebarCompact = true
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      precondition(detached.frame == frame && !session.recorderWidgetCompact)
+      session.recorderSidebarCompact = false
+      session.recorderWidgetCompact = true
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      precondition(detached.frame.height == RecorderControls.stripHeight)
+      precondition(detached.frame.maxY == frame.maxY && detached.level == .floating)
+      precondition(session.phase == .recording && files.showingLive)
+      session.recorderWidgetCompact = false
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      precondition(detached.frame == frame && !session.recorderSidebarCompact)
+      session.recorderWidgetCompact = true
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      let screen = detached.screen!.visibleFrame
+      detached.setFrameOrigin(NSPoint(x: screen.minX + 12, y: screen.minY + 8))
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      let strip = detached.frame
+      session.recorderWidgetCompact = false
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      precondition(detached.frame.minY >= screen.minY && detached.frame.height == frame.height)
+      detached.setFrameOrigin(NSPoint(x: screen.minX + 50, y: screen.minY + 20))
+      session.recorderWidgetCompact = true
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      precondition(detached.frame == strip && !session.recorderSidebarCompact)
+      session.recorderWidgetEnabled = false
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      precondition(!detached.isVisible && !workspace.isVisible)
+      session.recorderWidgetEnabled = true
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      precondition(panel.window?.isVisible == true && panel.window?.level == .floating)
+      precondition(panel.window?.frame == strip)
+      panel.window?.performClose(nil)
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      precondition(panel.window == nil && !session.recorderWidgetEnabled)
+      precondition(session.phase == .recording && files.showingLive)
+      print("PASS floating widget toggle, independent modes, strip position and dismissal without interrupting recording")
     }
     session.sources = [false, true]
     let signal = session.meters

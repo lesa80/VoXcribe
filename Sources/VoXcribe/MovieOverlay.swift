@@ -29,6 +29,12 @@ struct MovieStyle: Equatable, Codable {
     var enabled = false
     var position = CGPoint.zero
     var transparency = 0.15
+    // Earlier presets contain only enabled, position and transparency.
+    private var storedFormat: MovieTitleFormat?
+    var format: MovieTitleFormat {
+      get { storedFormat ?? MovieTitleFormat() }
+      set { storedFormat = newValue == MovieTitleFormat() ? nil : newValue }
+    }
   }
   private var storedTitle: TitleStyle?
   var title: TitleStyle {
@@ -105,54 +111,6 @@ struct MovieVoice {
   }
 }
 
-// Fixed recording metadata, rendered once at double resolution and shared by preview and export.
-struct MovieHeading {
-  let name: String
-  let date: String
-  let image: CGImage
-
-  init(name: String, date: String) throws {
-    self.name = name
-    self.date = date
-    let title = MoviePresentation.line(name, size: 19, bold: true)
-    let detail = MoviePresentation.line(date, size: 15, bold: false)
-    let width = min(576, ceil(max(CTLineGetTypographicBounds(title, nil, nil, nil),
-      CTLineGetTypographicBounds(detail, nil, nil, nil))))
-    let size = CGSize(width: width + 28, height: 62)
-    let error = Failure("Не удалось подготовить плашку с названием записи.")
-    guard let ctx = CGContext(data: nil, width: Int(size.width * 2), height: Int(size.height * 2),
-      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-      bitmapInfo: MoviePresentation.bitmap) else { throw error }
-    ctx.scaleBy(x: 2, y: 2)
-    ctx.setFillColor(red: 0.035, green: 0.075, blue: 0.14, alpha: 1)
-    ctx.addPath(CGPath(roundedRect: CGRect(origin: .zero, size: size), cornerWidth: 12,
-      cornerHeight: 12, transform: nil))
-    ctx.fillPath()
-    ctx.textMatrix = .identity
-    ctx.textPosition = CGPoint(x: 14, y: 34)
-    ctx.setFillColor(gray: 1, alpha: 1)
-    let ellipsis = MoviePresentation.line("…", size: 19, bold: true)
-    CTLineDraw(CTLineCreateTruncatedLine(title, width, .end, ellipsis) ?? title, ctx)
-    ctx.textPosition = CGPoint(x: 14, y: 12)
-    ctx.setFillColor(red: 0.80, green: 0.87, blue: 0.96, alpha: 1)
-    CTLineDraw(detail, ctx)
-    guard let image = ctx.makeImage() else { throw error }
-    self.image = image
-  }
-
-  // Normalized top-left coordinates, with a safety margin and space for the chat.
-  func layout(_ style: MovieStyle) -> (bounds: CGRect, travel: CGSize) {
-    let chat = style.sideChat ? style.chatWidth : 0
-    let x = (style.chatPlacement == .left ? chat : 0) + 20.0 / 1280
-    let y = 20.0 / 720
-    let size = CGSize(width: Double(image.width) / 2560, height: Double(image.height) / 1440)
-    let travel = CGSize(width: 1 - chat - 40.0 / 1280 - size.width, height: 1 - 2 * y - size.height)
-    let origin = CGPoint(x: x + style.title.position.x * travel.width,
-      y: y + style.title.position.y * travel.height)
-    return (CGRect(origin: origin, size: size), travel)
-  }
-}
-
 struct MoviePresentation {
   var style = MovieStyle()
   var voices = [MovieVoice]()
@@ -223,7 +181,7 @@ struct MoviePresentation {
     return tile
   }
 
-  fileprivate static func line(_ text: String, size: CGFloat, bold: Bool = false) -> CTLine {
+  static func line(_ text: String, size: CGFloat, bold: Bool = false) -> CTLine {
     let font = CTFontCreateWithName((bold ? "HelveticaNeue-Bold" : "HelveticaNeue") as CFString, size, nil)
     let string = NSAttributedString(string: text, attributes: [
       .init(kCTFontAttributeName as String): font,
@@ -248,11 +206,10 @@ struct MoviePresentation {
   @discardableResult
   func draw(in ctx: CGContext, size: CGSize, seconds: Double, previewCC: Bool = false) -> CGRect? {
     defer {
-      if style.title.enabled, style.title.transparency < 1, let heading {
-        let rect = heading.layout(style).bounds
+      if style.title.enabled, let layout = heading?.layout(style), let image = layout.image {
+        let rect = layout.bounds
         ctx.saveGState()
-        ctx.setAlpha(1 - style.title.transparency)
-        ctx.draw(heading.image, in: CGRect(x: size.width * rect.minX, y: size.height * (1 - rect.maxY),
+        ctx.draw(image, in: CGRect(x: size.width * rect.minX, y: size.height * (1 - rect.maxY),
           width: size.width * rect.width, height: size.height * rect.height))
         ctx.restoreGState()
       }

@@ -9,9 +9,19 @@ import AVFoundation
   var visible = Set<Int>()
   func suspend() { if following { following = false } }
   @Published private var requested: TranscriptDocument.Voice.Turn?
-  var chatRow: Int? { requested?.row ?? hits.first?.row }
+  // Preserve overlapping cues for the text editor, but give chat and tracks
+  // one shared destination. The first hit is the most recently started cue.
+  @Published private(set) var selectedRow: Int?
+  var chatRow: Int? { selectedRow ?? requested?.row ?? hits.first?.row }
+  var chatHit: TranscriptDocument.Hit? { hits.first { $0.row == chatRow } }
+
+  func select(row: Int) {
+    requested = nil
+    selectedRow = row
+  }
 
   func follow(turn: TranscriptDocument.Voice.Turn? = nil) {
+    selectedRow = nil
     requested = turn
     following = true
     jump += 1
@@ -23,10 +33,15 @@ import AVFoundation
       let inside = time.map { $0 >= turn.start - 0.0005 && ($0 < turn.end || $0 == turn.start) } ?? false
       if !inside { requested = nil }
     }
+    // A click without seeking survives word ticks within the current phrase.
+    if selectedRow != nil && next.first?.row != hits.first?.row { selectedRow = nil }
     if next != hits { hits = next }
   }
 
-  func clearSelection() { requested = nil }
+  func clearSelection() {
+    selectedRow = nil
+    requested = nil
+  }
 }
 
 @MainActor final class TranscriptPlayhead: ObservableObject {

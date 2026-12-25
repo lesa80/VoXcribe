@@ -186,6 +186,14 @@ struct MoviePreset {
   @Published private(set) var problem: String?
   @Published private(set) var loading = true
   @Published private(set) var timeline: MovieTimeline?
+  // Per-project text must not be copied to global export preferences.
+  @Published var titleOverride = MovieTitleOverride() {
+    didSet {
+      if let project, titleOverride != oldValue {
+        titleOverride.save(for: project.audioFile, to: defaults)
+      }
+    }
+  }
   @Published var expanded = Set<Int>()
   @Published var choosingSound = false
   @Published var choosingCompression = false
@@ -283,10 +291,15 @@ struct MoviePreset {
   var canUseText: Bool { !captions.lines.isEmpty }
   var presentation: MoviePresentation {
     let included = tracks
+    var heading = project?.heading
+    if titleOverride.enabled {
+      let text = titleOverride.text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+      heading?.name = text.isEmpty ? "Запись" : text
+    }
     return MoviePresentation(style: style,
       voices: style.needsAudio ? included.compactMap { levels[$0.id] } : [],
       captions: style.needsText ? captions : .empty,
-      extraTracks: style.separate && included.count > 1 ? included : [], heading: project?.heading)
+      extraTracks: style.separate && included.count > 1 ? included : [], heading: heading)
   }
   var ready: Bool {
     movie != nil && (textIssue == nil || (pinnedText == nil && textIssue != "Читаем версию…")) && !analyzing && audioIssue == nil && (!style.needsText || canUseText)
@@ -362,6 +375,7 @@ struct MoviePreset {
       }
       try Task.checkCancellation()
       var choice = source.initial
+      titleOverride = .load(for: source.audioFile, original: source.heading.name, from: defaults)
       if let saved = resumeSelection, saved.audio == source.audioFile, saved.journal == source.journalFile {
         choice = saved.selection
         choice.excluded.formUnion(source.initial.excluded)

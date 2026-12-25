@@ -16,6 +16,16 @@ enum MovieTest {
     value.style.title.enabled = true
     value.style.title.position = CGPoint(x: 0.75, y: 0.05)
     value.style.title.transparency = 0.43
+    value.save(to: defaults)
+    precondition(MoviePreferences.load(from: defaults) == value)
+    value.style.title.format = MovieTitleFormat(automatic: false, width: 0.26, scale: 1.4,
+      overflow: .truncate, lines: 3, cut: .middle, icon: false, date: false, time: true)
+    for invalid in [MovieTitleFormat(width: 0.14), MovieTitleFormat(scale: 1.51), MovieTitleFormat(lines: 4)] {
+      var broken = value
+      broken.style.title.format = invalid
+      broken.save(to: defaults)
+      precondition(MoviePreferences.load(from: defaults) == MoviePreferences())
+    }
     value.style.holdSeconds = 9
     value.style.scale = 0.4
     value.style.transparency = 0.8
@@ -290,6 +300,34 @@ enum MovieTest {
     let fallback = try MovieProject.recordingHeading(dir.appendingPathComponent("2026-04-17 09-43-11 Статус.m4a"),
       journal: Data("{}".utf8))
     precondition(fallback.name == "Статус" && fallback.date.hasPrefix("17.04.2026") && fallback.date.hasSuffix("09:43"))
+    let suite = "movie-title-" + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let audio = project.audioFile
+    let another = dir.appendingPathComponent("Другая запись.m4a")
+    try Data("A".utf8).write(to: another)
+    let second = try RecordingTrash.File(another)
+    func restored(_ file: RecordingTrash.File) -> MovieTitleOverride {
+      .load(for: file, original: "Исходное", from: UserDefaults(suiteName: suite)!)
+    }
+    var label = restored(audio)
+    label.enabled = true
+    label.text = "Тема встречи"
+    label.save(for: audio, to: defaults)
+    precondition(restored(audio) == label && !restored(second).enabled)
+    var other = restored(second)
+    other.enabled = true
+    other.text = "Вторая тема"
+    other.save(for: second, to: defaults)
+    label.enabled = false
+    label.save(for: audio, to: defaults)
+    precondition(restored(second) == other && restored(audio) == label)
+    try Data("B".utf8).write(to: another, options: .atomic)
+    let replacement = try RecordingTrash.File(another)
+    precondition(!restored(replacement).enabled)
+    MovieTitleOverride.remove([audio.id], from: defaults)
+    precondition(restored(audio).text == "Исходное")
+    print("PASS per-recording titles, drafts, file replacement and removal")
     let title = project.heading
     precondition(title.name == "План запуска" && title.date.hasPrefix("24.12.2026"))
     var view = MoviePresentation(heading: title)
@@ -300,7 +338,7 @@ enum MovieTest {
       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: MoviePresentation.bitmap)!
     view.draw(in: ctx, size: CGSize(width: 1280, height: 720), seconds: 0)
     let data = ctx.data!.assumingMemoryBound(to: UInt8.self)
-    precondition(abs(Int(data[(50 * 1280 + 40) * 4 + 3]) - 153) <= 1)
+    precondition(abs(Int(data[(50 * 1280 + 81) * 4 + 3]) - 153) <= 1)
     precondition(data[(670 * 1280 + 40) * 4 + 3] == 0)
     view.style.title.position = CGPoint(x: 1, y: 1)
     view.style.title.transparency = 0
@@ -315,7 +353,44 @@ enum MovieTest {
     ctx.draw(frame, in: CGRect(x: 0, y: 0, width: 1280, height: 720))
     let bottom = data[(670 * 1280 + 1253) * 4 + 2], top = data[(50 * 1280 + 1253) * 4 + 2]
     precondition(bottom < 100 && top > 180, "Red levels below and above: \(bottom), \(top)")
-    let long = try MovieHeading(name: String(repeating: "Тема ", count: 80), date: title.date)
+    let long = MovieHeading(name: String(repeating: "Тема ", count: 80), date: title.date)
+    var style = MovieStyle()
+    let short = title.layout(style).bounds
+    let wrapped = long.layout(style).bounds
+    precondition(short.width < wrapped.width && wrapped.width <= 0.40 && short.height < wrapped.height)
+    style.title.format.lines = 3
+    precondition(long.layout(style).bounds.height > wrapped.height)
+    style.title.format.overflow = .truncate
+    var samples = Set<Data>()
+    for cut in MovieTitleFormat.Cut.allCases {
+      style.title.format.cut = cut
+      let image = long.layout(style).image!
+      samples.insert(image.dataProvider!.data! as Data)
+    }
+    precondition(samples.count == 3)
+    style.title.format.overflow = .shrink
+    style.title.format.date = false
+    style.title.format.time = false
+    let withIcon = title.layout(style).bounds
+    style.title.format.icon = false
+    precondition(title.layout(style).bounds.width < withIcon.width)
+    precondition(long.layout(style).bounds.height < title.layout(style).bounds.height)
+    style.title.format.automatic = false
+    style.title.format.width = 1
+    style.title.transparency = 1
+    let clear = title.layout(style)
+    precondition(clear.bounds.width == 1)
+    let pixels = clear.image!.dataProvider!.data! as Data
+    precondition(pixels[3] == 0 && stride(from: 3, to: pixels.count, by: 4).contains { pixels[$0] == 255 })
+    style.title = .init()
+    style.title.position = CGPoint(x: 0.5, y: 0.5)
+    let origin = title.layout(style).bounds
+    for left in [true, false] {
+      style.title = MovieHeading.resize(style, from: origin, left: left, delta: left ? -0.1 : 0.1)
+      let changed = title.layout(style).bounds
+      precondition(!style.title.format.automatic && abs(changed.width - origin.width - 0.1) < 0.001)
+      precondition(abs(left ? changed.maxX - origin.maxX : changed.minX - origin.minX) < 0.001)
+    }
     view.style.overlay = .chat
     view.style.chatWidth = 0.25
     view.style.chatOverlap = 1

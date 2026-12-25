@@ -35,7 +35,7 @@ struct MoviePreferences: Codable, Equatable {
       MovieStyle.chatWidthRange.contains(value.style.chatWidth),
       (0...1).contains(value.style.chatOverlap),
       (0...1).contains(value.style.title.position.x), (0...1).contains(value.style.title.position.y),
-      (0...1).contains(value.style.title.transparency),
+      (0...1).contains(value.style.title.transparency), value.style.title.format.valid,
       (0...30).contains(value.style.holdSeconds),
       (0...1).contains(value.style.transparency),
       (0...1).contains(value.style.position.x), (0...1).contains(value.style.position.y),
@@ -240,9 +240,13 @@ struct MovieProject {
     let started = metadata?.startedAt.flatMap { ISO8601DateFormatter().date(from: $0) }
     let created = try? audio.resourceValues(forKeys: [.creationDateKey]).creationDate
     formatter.dateFormat = "dd.MM.yyyy  ·  HH:mm"
-    let date = (started ?? fileStart ?? created).map { formatter.string(from: $0) } ?? "Дата неизвестна"
+    let timestamp = started ?? fileStart ?? created
+    let date = timestamp.map { formatter.string(from: $0) } ?? "Дата неизвестна"
+    formatter.locale = Locale(identifier: "ru_RU")
+    formatter.dateFormat = "d MMMM yyyy"
+    let day = timestamp.map { formatter.string(from: $0) }
     let name = (title ?? filename).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-    return try MovieHeading(name: name.isEmpty ? "Запись" : String(name.prefix(512)), date: date)
+    return MovieHeading(name: name.isEmpty ? "Запись" : String(name.prefix(512)), date: date, day: day)
   }
 
   static func load(_ url: URL) async throws -> MovieProject {

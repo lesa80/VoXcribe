@@ -46,6 +46,22 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     guard settingsEdits?.confirmDiscard() != false else { return }
     showingSettings = false
   }
+  // Retain the previous choice of a detached recorder on the first launch after upgrading.
+  @Published var recorderWidgetEnabled = (UserDefaults.standard.object(forKey: "recorderWidgetEnabled") as? Bool)
+    ?? (UserDefaults.standard.string(forKey: "recorderPlacement") == "window") {
+    didSet { UserDefaults.standard.set(recorderWidgetEnabled, forKey: "recorderWidgetEnabled") }
+  }
+  // Both surfaces inherit the old setting until the user changes each one.
+  private static func savedCompact(_ key: String) -> Bool {
+    let defaults = UserDefaults.standard
+    return (defaults.object(forKey: key) as? Bool) ?? defaults.bool(forKey: "recorderCompact")
+  }
+  @Published var recorderSidebarCompact = Session.savedCompact("recorderSidebarCompact") {
+    didSet { UserDefaults.standard.set(recorderSidebarCompact, forKey: "recorderSidebarCompact") }
+  }
+  @Published var recorderWidgetCompact = Session.savedCompact("recorderWidgetCompact") {
+    didSet { UserDefaults.standard.set(recorderWidgetCompact, forKey: "recorderWidgetCompact") }
+  }
   @Published var hideLibrary = false
   @Published var dropping = false
   private(set) var processing: ProcessingTime?

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TranscriptChat: View {
+  @AppStorage("projectStructureWidth") private var preferred = 0.0
   let doc: TranscriptDocument
   let media: Media
   @ObservedObject var job: Transcription
@@ -21,14 +22,14 @@ struct TranscriptChat: View {
 
   private var expanded: some View {
     GeometryReader { area in
-      let column = WorkspaceLayout.voiceWidth(area.size.width)
-      HStack(alignment: .top, spacing: 14) {
+      let column = WorkspaceLayout.voiceWidth(area.size.width, preferred: preferred)
+      HStack(alignment: .top, spacing: 0) {
         if let column {
           VStack(alignment: .leading, spacing: 10) {
             Text("Дорожки и участники").font(.title3.bold()).frame(height: 32)
             navigation
           }.frame(width: column)
-          Divider()
+          ColumnHandle(preferred: $preferred, width: column, bounds: WorkspaceLayout.structureBounds(area.size.width))
         }
         VStack(alignment: .leading, spacing: 4) {
           if preview || column == nil {
@@ -57,7 +58,7 @@ struct TranscriptChat: View {
   }
 
   private var navigation: some View {
-    VoiceList(voices: doc.voices, media: media, files: job.files, focus: focus, editing: !preview && job.reply != nil)
+    VoiceList(doc: doc, media: media, files: job.files, focus: focus, editing: !preview && job.reply != nil)
   }
 
   private var messages: some View {
@@ -94,16 +95,16 @@ struct TranscriptChat: View {
             if manual || old.editing != editing { proxy.scrollTo(editing, anchor: .center) }
             return
           }
-          guard focus.following, let row = next.row, manual || !focus.visible.contains(row) else { return }
+          guard focus.selectedRow == nil, focus.following, let row = next.row, manual || !focus.visible.contains(row) else { return }
           // One scroll per destination, without an in-flight animation competing with the next click.
           proxy.scrollTo(row, anchor: .center)
         }
     }
   }
 
-  private func seek(_ time: Double) {
+  private func seek(_ time: Double, row: TranscriptDocument.Row) {
     job.files.seek(media.url, to: min(time, media.duration))
-    if job.reply == nil { focus.follow() }
+    if job.reply == nil { focus.follow(turn: row.turn) }
   }
 
   private func bubble(_ row: TranscriptDocument.Row) -> some View {
@@ -112,8 +113,9 @@ struct TranscriptChat: View {
     let right = mic || (!media.isMeeting && !system && (row.track ?? 0) % 2 == 1)
     let color = voiceColor(track: row.track, name: row.label, media: media)
     let name = row.label.isEmpty ? "Запись" : row.label
-    let hits = focus.hits.filter { $0.row == row.id }
-    let active = !hits.isEmpty
+    let active = focus.chatRow == row.id
+    let hit = active ? focus.chatHit : nil
+    let select = { focus.select(row: row.id) }
     let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
     return HStack(spacing: 0) {
       if right { Spacer(minLength: 30) }
@@ -121,9 +123,10 @@ struct TranscriptChat: View {
         HStack(spacing: 8) {
           Label(name, systemImage: mic ? "mic.fill" : system ? "speaker.wave.2.fill" : "waveform")
             .foregroundStyle(color).lineLimit(1).fontWeight(.semibold)
+            .onTapGesture(perform: select)
           if let time = row.time {
-            Button { seek(time) } label: {
-              Label(clockText(time), systemImage: active ? "speaker.wave.2.fill" : "play.fill")
+            Button { seek(row.cues.first?.start ?? time, row: row) } label: {
+              Label(clockText(time), systemImage: hit != nil ? "speaker.wave.2.fill" : "play.fill")
                 .labelStyle(.titleAndIcon).font(.caption.monospacedDigit())
                 .foregroundStyle(active ? color : Color.secondary)
             }.buttonStyle(.plain).help("Перейти к реплике")
@@ -153,13 +156,14 @@ struct TranscriptChat: View {
         if !preview, let draft = job.reply, draft.row.id == row.id {
           ReplyEditor(draft: draft, job: job, color: color)
         } else {
-          ChatBody(row: row, doc: doc, color: color, hits: hits, seek: seek, manual: focus.suspend)
+          ChatBody(row: row, doc: doc, color: color, hits: hit.map { [$0] } ?? [],
+                   seek: { seek($0, row: row) }, manual: focus.suspend, selectRow: select)
             .frame(maxWidth: row.changes.isEmpty ? min(650, ceil((row.clean as NSString).size(
               withAttributes: [.font: NSFont.systemFont(ofSize: 15)]).width) + 3) : 650)
             .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(color.opacity(active ? 0.17 : 0.095), in: shape)
+            .background(shape.fill(color.opacity(active ? 0.17 : 0.095)).onTapGesture(perform: select))
             .overlay(shape.strokeBorder(color.opacity(active ? 0.45 : 0), lineWidth: 1).allowsHitTesting(false))
-            .help("Двойной щелчок — перейти к этой фразе")
+            .help("Щелчок — выделить участника, двойной щелчок — перейти к фразе")
             .contextMenu {
               if !preview {
                 Button("Править реплику") { job.editReply(row) }

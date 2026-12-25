@@ -10,12 +10,23 @@ enum EditingTest {
           ((314...414).contains(layout.sidebar) && width - layout.sidebar >= 528)
       else { throw Failure("Неверная компоновка окна") }
     }
+    for width: CGFloat in [842, 978, 1200, 2054] {
+      for request: CGFloat in [10, 314, 413, 515, 750] {
+        let size = CGSize(width: width, height: 640)
+        let layout = WorkspaceLayout(size: size, compact: false, preferred: request)
+        precondition(layout.sidebar == min(620, max(314, request), width - 528))
+        precondition(WorkspaceLayout(size: size, compact: true, preferred: request).sidebar == width)
+      }
+    }
     guard WorkspaceLayout.menuWidth(639) == nil,
       WorkspaceLayout.menuWidth(640) == 210, WorkspaceLayout.menuWidth(1360) == 270,
-      WorkspaceLayout.menuWidth(2000, preferred: 550) == 330,
+      WorkspaceLayout.menuWidth(2000, preferred: 550) == 520,
       WorkspaceLayout.voiceWidth(629) == nil, WorkspaceLayout.voiceWidth(630) == 205,
       WorkspaceLayout.voiceWidth(720, preferred: 340) == 296
     else { throw Failure("Неверная ширина меню материалов") }
+    precondition(WorkspaceLayout.voiceWidth(1300, preferred: 455) == 455)
+    precondition(WorkspaceLayout.menuWidth(960, preferred: 453) == 453)
+    precondition(WorkspaceLayout.menuWidth(960, preferred: 0) == 211)
     guard ProjectSection.resolve(nil, in: [.audio, .chat]) == .chat,
       ProjectSection.resolve(.documents, in: [.audio, .chat, .documents]) == .documents,
       ProjectSection.resolve(.normalized, in: [.audio, .chat]) == .chat,

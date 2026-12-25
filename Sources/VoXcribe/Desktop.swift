@@ -47,7 +47,7 @@ extension NSToolbarItem.Identifier {
     shadowObserver = NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)
       .compactMap { $0.object as? NSWindow }
       .sink { window in
-        if window.isSheet || window is NSPanel {
+        if window.isSheet || (window is NSPanel && !(window is RecorderWidgetPanel)) {
           window.hasShadow = false
         }
       }
@@ -96,6 +96,7 @@ extension NSToolbarItem.Identifier {
   private let window = WorkspaceWindow(
     contentRect: NSRect(x: 0, y: 0, width: 1160, height: 780),
     styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+  private var recorderWindow: RecorderWindow?
   private var expandedWidth: CGFloat = 1160
   private var item: NSStatusItem!
   private var host: NSHostingView<Widget>!
@@ -118,7 +119,10 @@ extension NSToolbarItem.Identifier {
       [weak self] mode in self?.askAboutAutoRecording(mode)
     }.store(in: &subscriptions)
     configureMenus()
-    state.windowVisible = { [weak self] in self?.window.occlusionState.contains(.visible) == true }
+    state.windowVisible = { [weak self] in
+      self?.window.occlusionState.contains(.visible) == true
+        || self?.recorderWindow?.window?.occlusionState.contains(.visible) == true
+    }
     window.session = state
     window.configureWindowShadows()
     window.title = AppFooter.title
@@ -153,11 +157,16 @@ extension NSToolbarItem.Identifier {
     windowDidResize(Notification(name: NSWindow.didResizeNotification))
     icon()
     showMain()
+    recorderWindow = RecorderWindow(state: state)
+    state.$problem.compactMap { $0 }.receive(on: DispatchQueue.main).sink { [weak self] _ in
+      if self?.state.recorderWidgetEnabled == true { self?.showMain() }
+    }.store(in: &subscriptions)
     if CommandLine.arguments.contains("--connect-settings") {
       UserDefaults.standard.set(3, forKey: "settingsPage")
       openSettings()
     }
     state.$showingSettings.sink { [weak self] visible in
+      if visible && self?.state.recorderWidgetEnabled == true { self?.showMain() }
       self?.settingsItem.image = NSImage(
         systemSymbolName: visible ? "gearshape.fill" : "gearshape",
         accessibilityDescription: visible ? "Закрыть настройки" : "Настройки")
@@ -238,8 +247,18 @@ extension NSToolbarItem.Identifier {
       withTitle: "Свернуть", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
     windows.addItem(withTitle: "Показать VoXcribe", action: #selector(showMain), keyEquivalent: "1")
       .target = self
+    let widget = windows.addItem(withTitle: "Виджет записи",
+      action: #selector(toggleRecorderWidget), keyEquivalent: "")
+    widget.target = self
+    state.$recorderWidgetEnabled.sink { enabled in
+      widget.state = enabled ? .on : .off
+    }.store(in: &subscriptions)
     NSApp.windowsMenu = windows
     NSApp.mainMenu = menu
+  }
+
+  @objc private func toggleRecorderWidget() {
+    state.recorderWidgetEnabled.toggle()
   }
 
   private func configureTheme() {
