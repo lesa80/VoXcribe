@@ -32,6 +32,7 @@ struct BrowserEvent: Decodable {
   var type: String
   var n: Int
   var version: String?
+  var canReload: Bool?
   var site: String?
   var meeting: String?
   var metadata: JitsiRoom?
@@ -143,9 +144,14 @@ struct MeetingMeter {
   @Published var showHelp = false
   @Published var siteError = ""
   @Published private(set) var reloadNeeded = false
-  private var legacy = ConnectInstaller.installedManifest?["version"] as? String == "1.0.0"
-  private var outdated = (ConnectInstaller.installedManifest?["version"] as? String)?
-    .compare(Conference.videoVersion, options: .numeric) == .orderedAscending
+  @Published private(set) var updateError = ""
+  private var installedVersion = ConnectInstaller.installedVersion
+  private var legacy: Bool { installedVersion == "1.0.0" }
+  private var outdated: Bool {
+    installedVersion?.compare(Conference.videoVersion, options: .numeric) == .orderedAscending
+  }
+  private var lastReloadRequest: Double?
+  @Published private var automaticReload = false
   var online: Bool { !reloadNeeded && !version.isEmpty && uptime - lastContact < 6 }
   @Published private(set) var prepared = ConnectInstaller.prepared
   @Published private(set) var version = ""
@@ -218,13 +224,20 @@ struct MeetingMeter {
     }
     if !prepared { return "Настроить расширение" }
     if outdated { return "Обновите расширение" }
-    if reloadNeeded { return "Перезагрузите расширение" }
+    if reloadNeeded { return automaticReload ? "Обновление VoXcribe Connect" : "Перезагрузите расширение" }
     return online ? "Chrome на связи · ждём входа" : "Нет связи с расширением"
   }
   var browserStatus: String {
     if !prepared { return "Расширение не подготовлено" }
     if outdated { return "Доступно обновление VoXcribe Connect" }
-    if reloadNeeded { return "Перезагрузите расширение в Chrome" }
+    if reloadNeeded {
+      if automaticReload {
+        if room != nil { return "Обновится после встречи" }
+        if owner?.phase != .idle { return "Обновится после записи" }
+        return "Обновление в Chrome…"
+      }
+      return "Между звонками нажмите ⟳ на карточке VoXcribe Connect в Chrome"
+    }
     if version.isEmpty { return "Ожидаем подключения" }
     return online
       ? "Есть связь · версия \(version)" : "Последний отклик · версия \(version)"
@@ -232,6 +245,14 @@ struct MeetingMeter {
   func bind(_ session: Session) {
     owner = session
     if prepared {
+      // Keep the existing bridge usable if staging the new extension fails.
+      do {
+        if try ConnectInstaller.updateIfNeeded() {
+          installedVersion = ConnectInstaller.installedVersion
+        }
+      } catch {
+        updateError = "Не удалось обновить VoXcribe Connect. \(error.localizedDescription)"
+      }
       do {
         try ConnectInstaller.registerHost()
         try listen()
@@ -279,8 +300,10 @@ struct MeetingMeter {
       if replace {
         try ConnectInstaller.install(site: next)
         reloadNeeded = prepared
-        legacy = false
-        outdated = false
+        installedVersion = ConnectInstaller.installedVersion
+        updateError = ""
+        automaticReload = false
+        lastReloadRequest = nil
         prepared = true
         clearMeeting()
         version = ""
@@ -602,13 +625,19 @@ struct MeetingMeter {
         ])) ?? Data()
     }
     lastContact = uptime
-    if reloadNeeded && (outdated || event.version?.compare(Conference.videoVersion, options: .numeric) != .orderedAscending) {
-      reloadNeeded = false
-    }
-    if let v = event.version, version != v {
-      showHelp = false
-      version = v
-      message = ""
+    let stale = installedVersion.map { event.version?.compare($0, options: .numeric) == .orderedAscending } ?? false
+    if let v = event.version {
+      if version != v {
+        showHelp = false
+        version = v
+        message = ""
+      }
+      if reloadNeeded != stale { reloadNeeded = stale }
+      if !stale || event.canReload == true {
+        // If Chrome keeps reporting the old version, show the manual recovery step.
+        let pending = stale && (room != nil || lastReloadRequest.map { uptime - $0 < 8 } ?? true)
+        if automaticReload != pending { automaticReload = pending }
+      }
     }
     do {
       let sameRoom = event.meeting == room || (event.meeting == nil && ["1.0.0", "1.1.0"].contains(event.version ?? ""))
@@ -641,6 +670,15 @@ struct MeetingMeter {
     if event.type != "pcm" {
       let state =
         recording ? (owner.phase == .paused ? "paused" : "recording") : canStart ? "ready" : "idle"
+      // Only an idle worker probe can request a reload. A room heartbeat, popup
+      // action, disconnect grace period or paused recording must never trigger one.
+      if stale, event.type == "status", event.canReload == true, event.meeting == nil,
+        room == nil, !recording, owner.phase == .idle,
+        lastReloadRequest.map({ uptime - $0 > 30 }) ?? true {
+        if !automaticReload { automaticReload = true }
+        reply["reloadVersion"] = installedVersion
+        lastReloadRequest = uptime
+      }
       reply["batches"] = true
       reply["state"] = state
       reply["status"] = recording ? owner.status : status

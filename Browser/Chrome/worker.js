@@ -50,8 +50,21 @@ function native(data) {
 // Keep a single native port alive. Status probes never launch the desktop app.
 async function probe() {
   if (current || queue.size) return
-  const reply=await native({type:'status'})
-  if (!current) indicator(reply)
+  const reply=await native({type:'status',canReload:true})
+  if (current) return
+  indicator(reply)
+  const target=reply.reloadVersion
+  if (!target || target===manifest.version || reply.state!=='idle' || reply.meeting) return
+  // The app has atomically replaced the unpacked files. Check our own folder
+  // before reloading (another Chrome profile may use a different copy).
+  try {
+    const disk=await fetch(chrome.runtime.getURL('manifest.json'),{cache:'no-store'}).then(r=>r.json())
+    if (!current && !queue.size && disk.version===target && disk.key===manifest.key &&
+        disk.host_permissions[0]===manifest.host_permissions[0] &&
+        disk.content_scripts[0].matches[0]===manifest.content_scripts[0].matches[0]) {
+      chrome.runtime.reload()
+    }
+  } catch {}
 }
 async function finish(c) {
   if (current!==c) return
@@ -92,7 +105,10 @@ chrome.runtime.onConnect.addListener(p=>{
     if (!c || c.port!==p || data.meeting!==c.meeting) return
     if (data.type==='end') {finish(c);return}
     if (!['pcm','room','issue','video'].includes(data.type)) return
-    if (data.type==='room') data.tabIssue=c.tabIssue||''
+    if (data.type==='room') {
+      data.tabIssue=c.tabIssue||''
+      data.canReload=true
+    }
     const reply=await native(data)
     if(current!==c || c.port!==p) return
     try {

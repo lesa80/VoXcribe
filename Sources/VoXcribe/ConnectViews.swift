@@ -153,6 +153,10 @@ struct ConnectSettings: View {
         }.menuStyle(.button).menuIndicator(.hidden).actionStyle(icon: true)
           .help("Управление расширением").accessibilityLabel("Управление расширением")
       }
+      if !meeting.updateError.isEmpty {
+        Label(meeting.updateError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+          .fixedSize(horizontal: false, vertical: true)
+      }
       if !meeting.message.isEmpty {
         Text(meeting.message).font(.body).foregroundStyle(.secondary)
       }
@@ -168,6 +172,7 @@ struct ConnectSettings: View {
       }.buttonStyle(.plain).accessibilityValue(meeting.showHelp ? "Развёрнуто" : "Свёрнуто")
       if meeting.showHelp {
         VStack(alignment: .leading, spacing: 9) {
+          Text("Установленное расширение обновляется вместе с VoXcribe. При переходе с версии 1.5.0 или более ранней один раз нажмите ⟳ в Chrome после звонка.")
           Text("1. В Chrome откройте расширения и включите режим разработчика.")
           Text(
             "2. При первой установке выберите «Загрузить распакованное расширение». Нажмите ⇧⌘G и вставьте путь к папке. После смены адреса нажмите ⟳ на карточке VoXcribe Connect."

@@ -218,6 +218,8 @@ import SwiftUI
       precondition((try? JitsiSite(host: address).validated()) == nil)
     }
     precondition((try? JitsiSite(name: "../file", host: "meet.test").validated()) == nil)
+    let missing = try ConnectInstaller.updateIfNeeded()
+    precondition(!missing && !ConnectInstaller.prepared)
     try ConnectInstaller.install(site: JitsiSite(host: "https://MEET.example.test/"))
     precondition(ConnectInstaller.site.key == "meet.example.test|meet.example.test")
     try ConnectInstaller.install(site: JitsiSite(host: "portal.example.test", embeddedHost: "video.example.test"))
@@ -343,7 +345,28 @@ import SwiftUI
       try FileManager.default.removeItem(at: recorder.folder)
       print("PASS meeting batch, stale token, late packet, gap, export queue persistence")
     }
+    let connectVersion = ConnectInstaller.installedVersion!
+    let savedSite = ConnectInstaller.site
+    func simulateInstall(_ version: String, limited: Bool = false) throws {
+      var m = ConnectInstaller.installedManifest!
+      m["version"] = version
+      if limited { m["permissions"] = ["nativeMessaging"] }
+      try JSONSerialization.data(withJSONObject: m).write(
+        to: ConnectInstaller.folder.appending(path: "manifest.json"), options: .atomic)
+    }
+    try simulateInstall("99.0.0")
+    let downgraded = try ConnectInstaller.updateIfNeeded()
+    precondition(!downgraded && ConnectInstaller.installedVersion == "99.0.0")
+    try simulateInstall("1.4.0", limited: true)
+    precondition((try? ConnectInstaller.updateIfNeeded()) == nil)
+    precondition(ConnectInstaller.installedVersion == "1.4.0")
+    try ConnectInstaller.install(site: savedSite)
+    try simulateInstall("1.5.0")
     let session = Session()
+    precondition(ConnectInstaller.installedVersion == connectVersion && ConnectInstaller.site == savedSite)
+    let redundant = try ConnectInstaller.updateIfNeeded()
+    precondition(!redundant && session.conference.updateError.isEmpty)
+    print("PASS Connect auto-update on launch, saved domains, no first install, permission expansion or downgrade")
     try session.recordingFolder.select(folder)
     session.conference.editSite(true)
     session.conference.draft.name = "Команда"
@@ -597,7 +620,7 @@ import SwiftUI
     let conference = session.conference
     let meetingID = UUID().uuidString
     func send(_ type: String, id: String? = nil) throws -> [String:Any] {
-      let event: [String:Any] = ["type":type, "n":1, "version":"1.5.0", "site":conference.site.key,
+      let event: [String:Any] = ["type":type, "n":1, "version":connectVersion, "site":conference.site.key,
         "meeting":id ?? meetingID,
         "people":[["id":"self", "name":"Test", "muted":false, "available":true]]]
       let response = conference.receive(try JSONSerialization.data(withJSONObject:event))
@@ -606,11 +629,23 @@ import SwiftUI
     precondition(Conference.safeTitle(".. /План: звонок\\команда") == "План звонок команда")
     precondition(Conference.safeTitle("https://example.test/room?auth=123") == "")
     precondition(Conference.safeTitle(String(repeating: "а", count: 300)).utf8.count <= 128)
+    func oldProbe(_ supportsReload: Bool) throws -> [String:Any] {
+      let event: [String:Any] = ["type":"status", "n":1, "version":"1.5.0", "site":conference.site.key,
+        "canReload": supportsReload]
+      let data = conference.receive(try JSONSerialization.data(withJSONObject:event))
+      return try JSONSerialization.jsonObject(with:data) as! [String:Any]
+    }
+    let manualProbe = try oldProbe(false)
+    precondition(manualProbe["reloadVersion"] == nil && conference.reloadNeeded)
     let status = try send("status")
     precondition(conference.online && status["canStart"] as? Bool == false)
     session.sources = [true, false]
     precondition(session.allows(.start) && !conference.canStart)
     let ready = try send("room")
+    let deferred = try oldProbe(true)
+    precondition(deferred["reloadVersion"] == nil && conference.connected)
+    _ = try send("status")
+    precondition(!conference.reloadNeeded)
     precondition(ready["canStart"] as? Bool == true && conference.recordingTitle == "Команда")
     precondition(!session.allows(.start) && !session.automatic && !session.capturing)
     precondition(session.recordingCommand == .startMeeting && session.allows(.startMeeting))
@@ -674,6 +709,9 @@ import SwiftUI
     session.showingSettings = true  // Don't open completed exports in the editor.
     conference.setAuto(true)
     let first = try startOrdinary()
+    let busy = try oldProbe(true)
+    precondition(busy["reloadVersion"] == nil)
+    _ = try send("status")
     conference.setIgnoringJitsi(true)
     _ = try send("room")
     precondition(session.meetingOffer == nil && session.recorder === first && session.phase == .recording)
@@ -707,6 +745,10 @@ import SwiftUI
     precondition(session.meetingRecording && session.recorder !== second && session.elapsed == 0)
     let beforePause = session.recorder
     session.perform(.pause)
+    let pausedProbe = try oldProbe(true)
+    precondition(pausedProbe["reloadVersion"] == nil)
+    _ = try send("status")
+    print("PASS no Connect reload during an active room, ordinary recording or paused meeting")
     conference.video.sources = [.screen]
     precondition(session.phase == .paused && conference.videoCount == 0)
     session.perform(.resume)

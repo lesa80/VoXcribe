@@ -77,6 +77,31 @@ enum ConnectInstaller {
       host: host(outer), embeddedHost: host(inner))
     return (try? site.validated()) ?? JitsiSite()
   }
+  static var installedVersion: String? { installedManifest?["version"] as? String }
+
+  // Only upgrade a configured installation. Do not create a profile, enable monitoring,
+  // add permissions or replace a newer copy when an older app is launched.
+  static func updateIfNeeded() throws -> Bool {
+    guard prepared else { return false }
+    guard let bundled = Bundle.main.resourceURL?.appending(path: "VoXcribe Connect/manifest.json"),
+      let incoming = try JSONSerialization.jsonObject(with: Data(contentsOf: bundled)) as? [String: Any],
+      let current = installedManifest, let from = current["version"] as? String,
+      let to = incoming["version"] as? String,
+      [from, to].allSatisfy({ $0.range(of: #"^[0-9]+(\.[0-9]+){0,3}$"#, options: .regularExpression) != nil })
+    else { throw Failure("Не удалось проверить версию VoXcribe Connect.") }
+    guard from.compare(to, options: .numeric) == .orderedAscending else { return false }
+    let saved = try site.validated()
+    let domains = Set([saved.host, saved.server].map { "https://\($0)/*" })
+    guard let key = incoming["key"] as? String, current["key"] as? String == key,
+      let previous = current["permissions"] as? [String],
+      let requested = incoming["permissions"] as? [String],
+      Set(requested).isSubset(of: previous),
+      let hosts = current["host_permissions"] as? [String], Set(hosts) == domains
+    else { throw Failure("Проверьте разрешения и выберите «Обновить расширение…» в меню VoXcribe Connect.") }
+    try install(site: saved)
+    return true
+  }
+
   static func install(site input: JitsiSite) throws {
     let site = try input.validated()
     let fm = FileManager.default

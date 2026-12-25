@@ -39,12 +39,40 @@ const name='app.voxcribe.connect'
 fs.writeFileSync(root+'/NativeMessagingHosts/'+name+'.json',JSON.stringify({name,description:'Test',type:'stdio',path:helper,allowed_origins:['chrome-extension://'+id+'/']}))
 if(fixture)fs.copyFileSync(path.join(fixture,'NativeMessagingHosts',name+'.json'),path.join(root,'NativeMessagingHosts',name+'.json'))
 async function run(){
-  const args=['--disable-extensions-except='+folder,'--load-extension='+folder,'--autoplay-policy=no-user-gesture-required','--mute-audio']
+  const unpacked=fixture?path.join(root,'unpacked'):folder
+  const args=['--disable-extensions-except='+unpacked,'--load-extension='+unpacked,'--autoplay-policy=no-user-gesture-required','--mute-audio']
   // Test permission is confined to this fresh Chromium profile and synthetic meeting.
   if(testTab) args.push('--allowlisted-extension-id='+id)
+  const manifest=require(folder+'/manifest.json')
+  if (fixture) {
+    // Simulate a reload-capable worker with a lower version. Hold the initial
+    // probe until its unpacked directory has been upgraded by the fixture.
+    fs.cpSync(folder,unpacked,{recursive:true})
+    const worker=fs.readFileSync(unpacked+'/worker.js','utf8')
+    fs.writeFileSync(unpacked+'/manifest.json',JSON.stringify({...manifest,version:'1.5.0'}))
+    fs.writeFileSync(unpacked+'/worker.js',worker.replace('async function probe() {',
+      'async function probe() { if(!globalThis.probeReady) return;'))
+  }
   const context=await chromium.launchPersistentContext(root,{channel:'chromium',headless:true,args})
   try {
-    const manifest=require(folder+'/manifest.json')
+    if (fixture) {
+      const old=context.serviceWorkers()[0] || await context.waitForEvent('serviceworker')
+      assert.equal(await old.evaluate(()=>chrome.runtime.getManifest().version),'1.5.0')
+      // Chromium accepts --load-extension on startup but requires developer
+      // mode for later unpacked reloads, just like a real Connect installation.
+      const settings=await context.newPage()
+      await settings.goto('chrome://extensions/')
+      const dev=settings.locator('extensions-toolbar #devMode')
+      if (!await dev.evaluate(el=>el.checked)) await dev.click()
+      await settings.close()
+      fs.renameSync(unpacked,unpacked+'-previous')
+      fs.cpSync(folder,unpacked,{recursive:true})
+      const next=context.waitForEvent('serviceworker',{timeout:10000})
+      await old.evaluate(()=>{globalThis.probeReady=true; void probe()})
+      const active=await next
+      assert.equal(await active.evaluate(()=>chrome.runtime.getManifest().version),manifest.version)
+      console.log('PASS Chrome reloaded only the updated Connect worker',manifest.version)
+    }
     const pageHost=new URL(manifest.host_permissions[0]).host
     const server=new URL(manifest.content_scripts[0].matches[0]).host
     const page=context.pages()[0]||await context.newPage()
