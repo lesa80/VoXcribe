@@ -137,10 +137,12 @@ struct TranscriptEditor: NSViewRepresentable {
   @ObservedObject var focus: TranscriptFocus
   let doc: TranscriptDocument
   let url: URL
+  var preview = false
   @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
     let job: Transcription
-    init(_ job: Transcription) { self.job = job }
-    @objc func didScroll() { job.files.playhead.focus.suspend() }
+    let focus: TranscriptFocus
+    init(_ job: Transcription, _ focus: TranscriptFocus) { self.job = job; self.focus = focus }
+    @objc func didScroll() { focus.suspend() }
     func textDidChange(_ notification: Notification) {
       guard let view = notification.object as? TimedTextView, view.isEditable, !view.syncing else { return }
       didScroll()
@@ -148,13 +150,13 @@ struct TranscriptEditor: NSViewRepresentable {
       job.text = view.string
     }
   }
-  func makeCoordinator() -> Coordinator { Coordinator(job) }
+  func makeCoordinator() -> Coordinator { Coordinator(job, focus) }
   func makeNSView(context: Context) -> NSScrollView {
     let scroll = NSScrollView()
     scroll.hasVerticalScroller = true
     scroll.drawsBackground = false
     scroll.autohidesScrollers = true
-    let view = TimedTextView(editable: !job.review)
+    let view = TimedTextView(editable: !preview && !job.review)
     view.frame = scroll.contentView.bounds
     view.textContainerInset = NSSize(width: 12, height: 12)
     view.delegate = context.coordinator
@@ -167,10 +169,10 @@ struct TranscriptEditor: NSViewRepresentable {
   func updateNSView(_ scroll: NSScrollView, context: Context) {
     guard let view = scroll.documentView as? TimedTextView else { return }
     view.show(doc)
-    view.jump = { [weak job] index in
+    view.jump = { [weak job, weak focus] index in
       guard let job, let cue = doc.cues.first(where: { NSLocationInRange(index, $0.range) }) else { return false }
       job.files.play(url, from: cue.start)
-      job.files.playhead.focus.follow()
+      focus?.follow()
       return true
     }
     guard !view.isEditable || doc.display == job.text else { return }
@@ -180,6 +182,7 @@ struct TranscriptEditor: NSViewRepresentable {
 }
 
 struct ChatBody: NSViewRepresentable {
+  @AppStorage("chatEmphasis") private var emphasis = "Слово"
   let row: TranscriptDocument.Row
   let doc: TranscriptDocument
   let color: Color
@@ -200,7 +203,10 @@ struct ChatBody: NSViewRepresentable {
       seek(cue.start)
       return true
     }
-    view.highlight(hits, offset: row.body.location, tint: NSColor(color))
+    let visible = emphasis == "Выкл." ? [] : hits.map {
+      TranscriptDocument.Hit(row:$0.row, phrase:$0.phrase, word:emphasis == "Слово" ? $0.word : nil)
+    }
+    view.highlight(visible, offset: row.body.location, tint: NSColor(color))
   }
   func sizeThatFits(_ proposal: ProposedViewSize, nsView view: TimedTextView, context: Context) -> CGSize? {
     guard let container = view.textContainer, let layout = view.layoutManager else { return nil }

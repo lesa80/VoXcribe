@@ -12,6 +12,25 @@ struct EditTimeline: Equatable {
 
   init(frames: Int) { spans = [Span(source: 0..<frames)] }
 
+  // A cut maps to the start of the next surviving span.
+  func editedFrame(forSource frame: Int) -> Int {
+    var offset = 0
+    for span in spans {
+      if frame < span.source.upperBound { return offset + max(0, frame - span.source.lowerBound) }
+      offset += span.source.count
+    }
+    return offset
+  }
+
+  func sourceFrame(forEdited frame: Int) -> Int {
+    var remaining = max(0, frame)
+    for span in spans {
+      if remaining < span.source.count { return span.source.lowerBound + remaining }
+      remaining -= span.source.count
+    }
+    return spans.last?.source.upperBound ?? 0
+  }
+
   func slice(_ range: Range<Int>) -> [Span] {
     var cursor = 0
     return spans.compactMap { span in

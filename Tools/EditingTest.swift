@@ -2,20 +2,32 @@ import Foundation
 
 enum EditingTest {
   static func run(in base: URL) async throws {
-    for (width, height, wanted) in [
-      (426, 578, WorkspaceLayout.Mode.compact), (841, 900, .compact), (842, 480, .pair),
-      (944, 578, .pair), (842, 760, .stacked), (1319, 759, .pair), (1320, 480, .triple),
-      (2054, 1235, .triple),
-    ] {
-      let size = CGSize(width: width, height: height)
+    for width: CGFloat in [426, 841, 842, 944, 1320, 2054] {
+      let size = CGSize(width: width, height: 578)
       let layout = WorkspaceLayout(size: size, compact: false)
-      guard layout.mode == wanted, WorkspaceLayout(size: size, compact: true).mode == .compact
+      guard layout.compact == (width < 842), WorkspaceLayout(size: size, compact: true).compact,
+        layout.compact ? layout.sidebar == width :
+          ((314...414).contains(layout.sidebar) && width - layout.sidebar >= 528)
       else { throw Failure("Неверная компоновка окна") }
-      if layout.allowsChoice {
-        guard WorkspaceLayout(size: size, compact: false, stackWhenWide: true).mode == .stacked
-        else { throw Failure("Не сработало переключение вида") }
-      }
     }
+    guard WorkspaceLayout.menuWidth(639) == nil,
+      WorkspaceLayout.menuWidth(640) == 210, WorkspaceLayout.menuWidth(1360) == 270,
+      WorkspaceLayout.menuWidth(2000, preferred: 550) == 330,
+      WorkspaceLayout.voiceWidth(629) == nil, WorkspaceLayout.voiceWidth(630) == 205,
+      WorkspaceLayout.voiceWidth(720, preferred: 340) == 296
+    else { throw Failure("Неверная ширина меню материалов") }
+    guard ProjectSection.resolve(nil, in: [.audio, .chat]) == .chat,
+      ProjectSection.resolve(.documents, in: [.audio, .chat, .documents]) == .documents,
+      ProjectSection.resolve(.normalized, in: [.audio, .chat]) == .chat,
+      ProjectSection.resolve(.chat, in: [.audio, .video]) == .audio
+    else { throw Failure("Не удалось выбрать доступный материал проекта") }
+    var trimmed = EditTimeline(frames: 100)
+    trimmed.edit(30..<50)
+    trimmed.edit(5..<15, mute: 1)
+    guard trimmed.editedFrame(forSource: 42) == 30, trimmed.sourceFrame(forEdited: 30) == 50,
+      trimmed.sourceFrame(forEdited: 80) == 100,
+      (0...80).allSatisfy({ trimmed.editedFrame(forSource: trimmed.sourceFrame(forEdited: $0)) == $0 })
+    else { throw Failure("Позиция потеряна при переходе в монтаж") }
     print("Компоновки и граничные размеры окна проверены")
     let fm = FileManager.default
     let dir = base.appendingPathComponent("Монтаж")

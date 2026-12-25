@@ -30,8 +30,21 @@ icons = {"Branding/VoXcribe.icns", "Browser/Chrome/icon16.png", "Browser/Chrome/
          "Browser/Chrome/icon48.png", "Browser/Chrome/icon128.png"}
 # Pin synthetic README screenshots by path and content, including historical versions.
 readme_images = {
-    "images/video.png": {"0a208428a7058bd20d21544a86c3ec17650e878147ca69c5254bfb6666fc7583"},
+    "images/export.png": {
+        "9a9c99005f6c567b11c2c059f7476263101f28eb86c852f64c6aae7c932c3d49",
+    },
+    "images/documents.png": {
+        "15031a01decdebdeec54e4c98b776e79fd77200f473430bd26f87c444e518a91",
+    },
+    "images/audio.png": {
+        "c91d678433301a7237a11e5c8da52c4793eccb291f211ae6c122d6dcc87d4951",
+    },
+    "images/video.png": {
+        "c7d450e2ffac2c77e0b4511b26e221ddd7bcab0e60e16bdbd7be7c6e40979199",
+        "0a208428a7058bd20d21544a86c3ec17650e878147ca69c5254bfb6666fc7583",
+    },
     "images/chat.png": {
+        "b368b88c46ae2969dcd462b34823ac302357fcc22cc47c58394316b326191feb",
         "621663c8970789ed307dc37320eb4de1affa854b9b1961ff3302144ca287730e",
         "c9cf6cd1faf6de74d40876283d046723cc4df8d0fd9c0b94ca3314bade67b359",
     },
@@ -44,6 +57,7 @@ readme_images = {
         "6117c0732b1f72aa4b777e222b1172765adc09927bda36eed9ed9abd4d7cac9d",
     },
     "images/workspace.png": {
+        "bc35f3b69ab27b36874c618ba90d24d971fcaf0e85fc8495ca0136d8c88a3271",
         "4353c509d8a9d417fb0c953fbe7639fa3fdc7c22a8110761611c7a685f676a34",
         "a042a4d90aa775c87c39927023867b1c81d22a1bffeef0488e80f47d8a8b5d37",
     },

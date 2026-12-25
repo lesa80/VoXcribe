@@ -9,7 +9,7 @@ struct FileRow: View {
   var selected: Bool { m.selection.contains(clip.id) }
   var playing: Bool { m.playing == clip.id }
   var body: some View {
-    HStack(spacing: 12) {
+    HStack(spacing: 8) {
       if m.multi {
         ZStack {
           Circle().strokeBorder(.secondary.opacity(0.42), lineWidth: 1.4)
@@ -24,7 +24,7 @@ struct FileRow: View {
       } label: {
         Image(systemName: playing ? "pause.fill" : (over ? "play.fill" : clip.glyph))
           .font(.system(size: 16, weight: .medium)).foregroundStyle(clip.ink)
-          .frame(width: 36, height: 36).background(clip.ink.opacity(0.115), in: Circle())
+          .frame(width: 29, height: 29).background(clip.ink.opacity(0.115), in: Circle())
       }.buttonStyle(.plain).help("Слушать или приостановить")
       VStack(alignment: .leading, spacing: 4) {
         Text(clip.name).font(.system(size: 14, weight: .medium)).lineLimit(1).truncationMode(
@@ -39,7 +39,7 @@ struct FileRow: View {
               .foregroundStyle(Color.accentColor)
           } else if clip.done {
             Text("·")
-            Label("Есть текст", systemImage: "text.alignleft").labelStyle(.titleAndIcon)
+            Image(systemName: "text.alignleft").accessibilityLabel("Есть текст")
           }
           if playing {
             Image(systemName: "waveform").foregroundStyle(.blue).symbolEffect(
@@ -79,24 +79,24 @@ struct FileRow: View {
         }.menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize().foregroundStyle(
           .secondary).help("Действия с записью").accessibilityLabel("Действия с записью")
       }
-    }.padding(.horizontal, 12).frame(height: 60).contentShape(Rectangle())
+    }.padding(.horizontal, 8).frame(height: 56).contentShape(Rectangle())
       .background(
         selected ? Color.blue.opacity(0.13) : (over ? .primary.opacity(0.045) : .clear),
         in: RoundedRectangle(cornerRadius: 13)
       )
-      .help(clip.id.path).onTapGesture { m.select(clip) }.onHover {
+      .help(clip.id.path).onTapGesture { if job.applyReply() { m.select(clip) } }.onHover {
         if $0 { m.hover = clip.id } else if over { m.hover = nil }
       }
   }
 }
 
-private struct ExportStatus: View {
+struct ExportStatus: View {
   @ObservedObject var state: Session
   var body: some View {
       if !state.exports.isEmpty {
         VStack(alignment: .leading, spacing: 6) {
           Text("Сохранение · \(state.exports.count)").font(.headline)
-          ForEach(Array(state.exports.prefix(3))) { item in
+          ForEach(state.exports) { item in
             HStack {
               Image(systemName: "waveform")
               Text(item.title).lineLimit(1).truncationMode(.middle)
@@ -120,12 +120,7 @@ struct Library: View {
   let state: Session
   let active: Bool
   let folder: RecordingFolder
-  let narrow: Bool
-  let choice: Bool
-  let stacked: Bool
-  @AppStorage("stackWhenWide") private var stackWhenWide = false
   @FocusState var focus: Bool
-  @Environment(\.colorScheme) var scheme
   private var footer: some View {
     AppFooter().padding(.horizontal, 18).padding(.bottom, 16)
   }
@@ -135,7 +130,7 @@ struct Library: View {
       HStack(spacing: 10) {
         if m.search {
           Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-          TextField("Поиск по записям", text: $m.query).textFieldStyle(.plain).font(
+          TextField("Поиск по проектам", text: $m.query).textFieldStyle(.plain).font(
             .system(size: 15)
           ).focused($focus)
           LibraryButton("Закрыть поиск", "xmark") {
@@ -143,7 +138,7 @@ struct Library: View {
             m.search = false
           }
         } else {
-          Text("Записи").lineLimit(1).font(.system(size: 23, weight: .bold))
+          Text("Проекты").lineLimit(1).font(.system(size: 20, weight: .bold))
           Text(String(m.clips.count + (active && !m.multi ? 1 : 0))).font(
             .system(size: 12, weight: .semibold)
           ).foregroundStyle(
@@ -151,12 +146,6 @@ struct Library: View {
           ).padding(.horizontal, 7).padding(.vertical, 3).background(
             .secondary.opacity(0.11), in: Capsule())
           Spacer()
-          if choice && !m.multi {
-            LibraryButton(
-              stackWhenWide ? "Показать три колонки" : "Поместить список под диктофоном",
-              stackWhenWide ? "rectangle.split.3x1" : "rectangle.split.2x1"
-            ) { stackWhenWide.toggle() }
-          }
           LibraryButton("Поиск", "magnifyingglass") {
             m.search = true
             focus = true
@@ -166,72 +155,28 @@ struct Library: View {
             m.multi ? "checkmark" : "checklist", tint: m.multi ? .blue : nil
           ) { m.chooseMany() }.disabled(m.clips.isEmpty && !m.multi)
         }
-      }.frame(height: 42).padding(.horizontal, 22).padding(.top, 12).padding(.bottom, 5)
+      }.frame(height: 38).padding(.horizontal, 16).padding(.bottom, 5)
       if m.multi {
-        SelectionTools(files: m, filtered: filtered).padding(.horizontal, narrow ? 12 : 22).padding(
+        SelectionTools(files: m, filtered: filtered).padding(.horizontal, 10).padding(
           .bottom, 10)
-      }
-      ExportStatus(state: state)
-      MovieStatus(job: m.movieJob).padding(.horizontal, 14)
-      if let url = job.backgroundFile, job.autoClock != nil {
-        HStack(spacing: 8) {
-          Button {
-            job.open(url)
-          } label: {
-            HStack(spacing: 8) {
-              ProgressView().controlSize(.small)
-              Text(job.requests.count > 1 ? "В очереди · \(job.requests.count)" : "Транскрибация")
-              Spacer(minLength: 0)
-              if job.autoProgress >= 0 { Text("\(Int(job.autoProgress*100))%").monospacedDigit() }
-              ElapsedTime(time: job.autoClock)
-            }.contentShape(Rectangle())
-          }.buttonStyle(.plain).help(url.lastPathComponent)
-          Button {
-            job.cancelBackground()
-          } label: {
-            Image(systemName: "xmark.circle.fill")
-          }.buttonStyle(.plain).help("Отменить для текущей записи")
-        }.font(.callout).padding(12).background(
-          Color.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 14)
-        )
-        .padding(.horizontal, 16)
-      }
-      if job.locked && (!narrow || !job.showing) {
-        Button {
-          job.revealJob()
-        } label: {
-          HStack {
-            if job.phase == .running {
-              ProgressView().controlSize(.small)
-              Text("Транскрибация")
-              ElapsedTime(time: job.processing)
-            } else {
-              Label("Сохранить готовый текст", systemImage: "doc.badge.ellipsis")
-            }
-            Spacer()
-            Image(systemName: "chevron.right")
-          }.padding(12)
-        }.buttonStyle(.plain).background(
-          Color.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 14)
-        ).padding(.horizontal, 16)
       }
       if active && !m.multi {
         LiveRecordingRow(state: state, selected: m.showingLive)
           .padding(.horizontal, 12).padding(.vertical, 6)
       }
       if filtered.isEmpty && active && !m.multi && m.query.isEmpty {
-        if stacked { footer } else { Spacer(minLength: 0) }
+        footer
       } else if filtered.isEmpty {
         VStack(spacing: 0) {
-          if stacked && !m.multi { Color.clear }
+          if !m.multi { Color.clear }
           ContentUnavailableView(
-            m.clips.isEmpty ? "Записей пока нет" : "Ничего не найдено",
+            m.clips.isEmpty ? "Проектов пока нет" : "Ничего не найдено",
             systemImage: m.clips.isEmpty ? "waveform" : "magnifyingglass",
             description: Text(
               m.clips.isEmpty
                 ? "Завершите запись или импортируйте файл." : "Попробуйте другое название.")
-          ).fixedSize(horizontal: false, vertical: stacked && !m.multi).layoutPriority(1)
-          if stacked && !m.multi { footer }
+          ).fixedSize(horizontal: false, vertical: !m.multi).layoutPriority(1)
+          if !m.multi { footer }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         GeometryReader { viewport in
@@ -248,7 +193,7 @@ struct Library: View {
               }
             }.padding(.horizontal, 12).padding(.bottom, 8)
               .overlay {
-                if stacked && !m.multi {
+                if !m.multi {
                   GeometryReader { list in
                     let free = viewport.size.height - list.size.height
                     if free > 0 {
@@ -260,67 +205,18 @@ struct Library: View {
           }.scrollIndicators(.hidden)
         }
       }
-      if m.multi || (!narrow && m.current != nil) {
-        Divider().padding(.horizontal, narrow ? 14 : 22)
-        HStack(spacing: narrow ? 6 : 10) {
-          if m.multi {
-            VStack(alignment: .leading, spacing: 4) {
-              Text("Выбрано: " + String(m.selection.count))
-                .font(.system(size: 13, weight: .medium))
-              Text(durationText(m.total)).monospacedDigit().font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            Button {
-              m.requestTrash(m.selection, job: job)
-            } label: {
-              Group {
-                if narrow { Text("Удалить…") }
-                else { Label("Удалить…", systemImage: "trash") }
-              }.foregroundStyle(.red)
-            }.actionStyle().fixedSize().disabled(m.selection.isEmpty)
-              .help("Выбрать файлы для перемещения в Корзину")
-            Button {
-              m.confirm = true
-            } label: {
-              if narrow { Text("Объединить…") }
-              else { Label("Объединить…", systemImage: "arrow.triangle.merge") }
-            }.actionStyle(.accentColor).fixedSize().disabled(m.selection.count < 2)
-              .help(m.selection.count < 2 ? "Выберите минимум две записи" : "Выбрать порядок и объединить в M4A")
-          } else if let file = m.current {
-            Button {
-              m.play(file.id)
-            } label: {
-              Image(systemName: m.playing == file.id ? "pause.fill" : "play.fill").font(
-                .system(size: 14)
-              ).frame(width: 14, height: 22)
-            }.actionStyle(icon: true).help("Слушать или приостановить")
-            VStack(alignment: .leading, spacing: 4) {
-              Text(file.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
-              Text(file.source + "  ·  " + durationText(file.seconds)).font(.caption)
-                .foregroundStyle(
-                  .secondary)
-            }
-            Spacer(minLength: 0)
-            Button {
-              job.showAudio(file)
-            } label: {
-              Image(systemName: "slider.horizontal.3").frame(width: 16, height: 22)
-            }.actionStyle(icon: true).help("Редактировать дорожки")
-              .accessibilityLabel("Редактировать дорожки")
-            Button {
-              job.open(file.id, existing: file.done)
-            } label: {
-              Label(
-                file.done ? "Показать текст" : "Транскрибировать", systemImage: "text.alignleft"
-              )
-              .frame(height: 22)
-            }.actionStyle(.blue)
-          } else {
-            Text("Выберите запись").foregroundStyle(.secondary)
-            Spacer()
+      if m.multi {
+        Divider()
+        HStack(spacing: 6) {
+          VStack(alignment: .leading) {
+            Text("Выбрано · \(m.selection.count)").font(.callout)
+            Text(durationText(m.total)).monospacedDigit().font(.caption).foregroundStyle(.secondary)
           }
-        }.controlSize(narrow ? .regular : .large).padding(.horizontal, narrow ? 14 : 22).frame(
-          height: narrow ? 60 : 80)
+          Spacer(minLength: 0)
+          Button("Удалить…", role: .destructive) { m.requestTrash(m.selection, job: job) }
+            .actionStyle().disabled(m.selection.isEmpty)
+          Button("Объединить…") { m.confirm = true }.actionStyle(.accentColor).disabled(m.selection.count < 2)
+        }.padding(.horizontal, 10).frame(height: 58)
       }
     }.disabled(m.merging || m.deleting || m.exporting)
       .overlay {
@@ -332,7 +228,7 @@ struct Library: View {
         }
       }
       .sheet(isPresented: $m.confirm) { MergeOrder(files: m, job: job, folder: folder) }
-      .background((scheme == .dark ? Color(white: 0.131) : .white).ignoresSafeArea())
+
   }
 }
 
@@ -593,6 +489,8 @@ struct TrashDialog: View {
     let name = file.id.lastPathComponent
     let kind: (String, String)
     if name.hasSuffix(".jitsi.mp4") { kind = ("video", "Видео Jitsi Meet") }
+    else if name.hasSuffix(".artifact.json") { kind = ("info.circle", "Сведения об артефакте") }
+    else if name.hasSuffix(".artifact.md") || name.hasSuffix(".artifact.txt") { kind = ("doc.richtext", "Артефакт") }
     else if name.hasSuffix(".jitsi.json") { kind = ("person.2", "Журнал встречи") }
     else if name.hasSuffix(".transcript.json") { kind = ("text.bubble", "Данные расшифровки") }
     else { kind = ("doc.text", "Текст расшифровки") }
@@ -634,7 +532,7 @@ private struct LiveRecordingRow: View {
         Text(clockText(state.elapsed)).font(.system(size: 13, weight: .medium, design: .rounded))
           .monospacedDigit().fixedSize()
         Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
-      }.padding(.horizontal, 12).frame(height: 60).contentShape(Rectangle())
+      }.padding(.horizontal, 8).frame(height: 56).contentShape(Rectangle())
         .background(
           selected ? Color.blue.opacity(0.13) : tint.opacity(0.06),
           in: RoundedRectangle(cornerRadius: 13))

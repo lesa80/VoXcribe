@@ -36,9 +36,11 @@ import Foundation
     } catch is Failure {}
     guard settings.url.path == output.path else { throw Failure("Потеряна выбранная папка") }
     let destination = settings.url
+    try testSpeechSources(in: folder)
     try await EditingTest.run(in: folder)
     try await MeetingTest.run(in: folder)
     try await MovieTest.run(in: folder)
+    try await LanguageTest.run(in: folder)
     try TranscriptTest.run(in: folder)
     let phrases = GigaAM.group([
       .init(frame: 1, token: "▁Прив"), .init(frame: 6, token: "ет"),
@@ -173,4 +175,37 @@ import Foundation
       }
     }
   }
+}
+
+private func testSpeechSources(in folder: URL) throws {
+  let data = [Float](repeating: 0.2, count: 4800).withUnsafeBytes { Data($0) }
+  for trigger in [0, 1] {
+    let other = 1 - trigger
+    let auto = AutoSegments(root: folder, directory: folder, timeout: 4)
+    auto.setTriggers([trigger], at: 0)
+    try auto.receive(id: other, data: data, time: 1.8, rms: 0.2)
+    precondition(auto.nextProbe(at: 2) == nil)
+    try auto.receive(id: trigger, data: data, time: 2, rms: 0.2)
+    let stale = auto.nextProbe(at: 2.1)!
+    precondition(stale.blocks.allSatisfy { $0.id == trigger })
+    auto.setTriggers([other], at: 2.2)
+    try auto.complete(stale, speechAt: 2.1)
+    precondition(auto.status(at: 2.2).duration == nil && auto.nextProbe(at: 2.3) == nil)
+    try auto.receive(id: other, data: data, time: 2.5, rms: 0.2)
+    let live = auto.nextProbe(at: 2.6)!
+    precondition(live.blocks.count == 1 && live.blocks[0].time == 2.5)
+    try auto.complete(live, speechAt: 2.6)
+    try auto.receive(id: trigger, data: data, time: 5.7, rms: 0.2)
+    precondition(auto.nextProbe(at: 6) == nil)
+    try auto.advance(to: 6.7)
+    let clip = auto.status(at: 6.7).finished.first!
+    for id in 0...1 {
+      let bytes = try Data(contentsOf: clip.folder.appendingPathComponent("\(id).pcm"))
+      precondition(bytes.range(of: data) != nil)
+    }
+    auto.setTriggers([0, 1], at: 7)
+    for id in 0...1 { try auto.receive(id: id, data: data, time: 8.1, rms: 0.2) }
+    precondition(Set(auto.nextProbe(at: 8.3)!.activity.keys) == [0, 1])
+  }
+  print("PASS independent speech triggers, stale results, timeout and both captured tracks")
 }

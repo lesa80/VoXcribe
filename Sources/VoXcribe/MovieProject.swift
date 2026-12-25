@@ -1,7 +1,7 @@
 import AVFoundation
 import Foundation
 
-enum MovieLayout: String, CaseIterable {
+enum MovieLayout: String, CaseIterable, Codable {
   case auto = "Авто", inset = "Картинка в картинке", grid = "Сетка"
   var limit: Int { self == .auto ? 1 : (self == .inset ? 2 : 4) }
 }
@@ -16,6 +16,66 @@ struct MovieSelection: Equatable {
   var voices: Set<Int>
   var height = 1080
   var fps = 30
+}
+
+// Only portable export choices belong in defaults. In particular, MovieSelection
+// contains recording-specific participant, source and fragment IDs.
+struct MoviePreferences: Codable, Equatable {
+  static let key = "movieExportPreferences.v1"
+  var style = MovieStyle()
+  var layout = MovieLayout.auto
+  var height = 1080
+  var fps = 30
+
+  static func load(from defaults: UserDefaults) -> Self {
+    guard let data = defaults.data(forKey: key),
+      let value = try? PropertyListDecoder().decode(Self.self, from: data),
+      [720, 1080].contains(value.height), [5, 15, 30].contains(value.fps),
+      MovieStyle.scaleRange.contains(value.style.scale),
+      MovieStyle.chatWidthRange.contains(value.style.chatWidth),
+      (0...1).contains(value.style.chatOverlap),
+      (0...1).contains(value.style.title.position.x), (0...1).contains(value.style.title.position.y),
+      (0...1).contains(value.style.title.transparency),
+      (0...30).contains(value.style.holdSeconds),
+      (0...1).contains(value.style.transparency),
+      (0...1).contains(value.style.position.x), (0...1).contains(value.style.position.y),
+      [64, 96, 128].contains(value.style.encoding.audioKbps),
+      MovieEncoding.manualRange.contains(value.style.encoding.manualKbps),
+      !(value.style.overlay == .chat && value.style.subtitles == .burned)
+    else { return Self() }
+    return value
+  }
+
+  func save(to defaults: UserDefaults) {
+    if let data = try? PropertyListEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
+  }
+
+  func apply(to selection: inout MovieSelection) {
+    selection.layout = layout
+    selection.height = height
+    selection.fps = fps
+  }
+
+  // Unavailable text is a property of this recording or voice selection.
+  // Never save that temporary fallback over the user's chat and subtitle choices.
+  func availableStyle(hasText: Bool) -> MovieStyle {
+    var result = style
+    if !hasText {
+      if result.overlay == .chat { result.overlay = .off }
+      result.subtitles = .off
+    }
+    return result
+  }
+
+  mutating func updateStyle(_ newValue: MovieStyle, hasText: Bool) {
+    var result = newValue
+    if !hasText {
+      if result.overlay == .off && style.overlay == .chat { result.overlay = .chat }
+      result.subtitles = style.subtitles
+    }
+    if result.overlay == .chat && result.subtitles == .burned { result.subtitles = .off }
+    style = result
+  }
 }
 
 struct MovieTimeline {
@@ -84,6 +144,7 @@ struct MovieProject {
     let id: Int
     let kind: VideoSource
     let name: String
+    var participantTrack: Int?
     var parts: [Part] = []
     var intervals: [MovieTimeline.Interval] { parts.compactMap(\.interval) }
   }
@@ -95,6 +156,7 @@ struct MovieProject {
   let media: Media
   let audioFile: RecordingTrash.File
   let journalFile: RecordingTrash.File
+  let heading: MovieHeading
   let lanes: [Lane]
   let parts: [Part]
   let card: MovieCard
@@ -122,26 +184,72 @@ struct MovieProject {
     MovieTimeline(parts.compactMap(\.interval), duration: media.duration, selection: choice)
   }
 
-  static func hasVideo(_ url: URL) -> Bool {
-    guard url.pathExtension.lowercased() == "m4a",
-      let data = try? readJournal(url) else { return false }
-    return data.videoClips?.isEmpty == false
+  static func videoClips(_ url: URL) -> [VideoClip] {
+    guard url.pathExtension.lowercased() == "m4a" else { return [] }
+    return (try? readJournal(url).journal.videoClips) ?? []
   }
 
-  private static func readJournal(_ audio: URL) throws -> Journal {
+  static func hasVideo(_ url: URL) -> Bool {
+    !videoClips(url).isEmpty
+  }
+
+  private static func readJournal(_ audio: URL) throws -> (journal: Journal, data: Data) {
     let url = Export.journalURL(for: audio)
     guard let file = try? RecordingTrash.File(url), file.size <= 64 * 1024 * 1024,
-      let journal = try? JSONDecoder().decode(Journal.self, from: Data(contentsOf: url)) else {
+      let data = try? Data(contentsOf: url), let journal = try? JSONDecoder().decode(Journal.self, from: data) else {
       throw Failure("Журнал встречи отсутствует или повреждён. Для синхронизации нужен исходный файл .jitsi.json.")
     }
-    return journal
+    return (journal, data)
+  }
+
+  // Title metadata is optional. Older journals still contain usable video timings.
+  static func recordingHeading(_ audio: URL, journal: Data) throws -> MovieHeading {
+    struct Metadata: Decodable {
+      struct Event: Decodable {
+        struct State: Decodable {
+          struct Room: Decodable { let name, subject, displayName: String? }
+          let room: Room?
+        }
+        let state: State?
+      }
+      let startedAt: String?
+      let events: [Event]?
+    }
+    let metadata = try? JSONDecoder().decode(Metadata.self, from: journal)
+    let rooms = (metadata?.events ?? []).reversed().compactMap { $0.state?.room }
+    var title: String?
+    for key in [\Metadata.Event.State.Room.subject, \.displayName, \.name] {
+      if let value = rooms.lazy.compactMap({ $0[keyPath: key] }).first(where: {
+        !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.contains("://")
+      }) {
+        title = value
+        break
+      }
+    }
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
+    var filename = audio.deletingPathExtension().lastPathComponent
+    let stamp = String(filename.prefix(19))
+    var fileStart: Date?
+    if filename.dropFirst(19).first == " ", let date = formatter.date(from: stamp),
+      formatter.string(from: date) == stamp {
+      fileStart = date
+      filename = String(filename.dropFirst(20))
+    }
+    let started = metadata?.startedAt.flatMap { ISO8601DateFormatter().date(from: $0) }
+    let created = try? audio.resourceValues(forKeys: [.creationDateKey]).creationDate
+    formatter.dateFormat = "dd.MM.yyyy  ·  HH:mm"
+    let date = (started ?? fileStart ?? created).map { formatter.string(from: $0) } ?? "Дата неизвестна"
+    let name = (title ?? filename).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    return try MovieHeading(name: name.isEmpty ? "Запись" : String(name.prefix(512)), date: date)
   }
 
   static func load(_ url: URL) async throws -> MovieProject {
     guard let journalFile = try? RecordingTrash.File(Export.journalURL(for: url)) else {
       throw Failure("Для синхронизации видео нужен исходный журнал встречи .jitsi.json.")
     }
-    let journal = try readJournal(url)
+    let (journal, data) = try readJournal(url)
     try journalFile.validate()
     guard let clips = journal.videoClips, !clips.isEmpty, clips.count <= 4096 else {
       throw Failure("В журнале нет подходящих отметок времени для видео.")
@@ -153,14 +261,13 @@ struct MovieProject {
     for (i, entry) in clips.enumerated() {
       try Task.checkCancellation()
       let kind = entry.source
-      let byPerson = kind == .screen || kind == .cameras
-      let who = byPerson ? (entry.participant ?? "clip-\(i)") : ""
-      let key = kind.rawValue + ":" + who
+      let participant = entry.laneParticipant(index: i)
+      let key = kind.rawValue + ":" + (participant ?? "")
       let lane = ids[key] ?? lanes.count
       if ids[key] == nil {
         ids[key] = lane
         var name = kind == .cameras ? "Камера" : kind.title
-        if byPerson {
+        if let who = participant {
           if let label = journal.participantTracks?[who] {
             name += " · " + MeetingLabel.display(label)
           } else {
@@ -168,7 +275,9 @@ struct MovieProject {
           }
           if lanes.contains(where: { $0.name == name }) { name += " (\(lane + 1))" }
         }
-        lanes.append(Lane(id: lane, kind: kind, name: name))
+        let label = participant.flatMap { journal.participantTracks?[$0] }
+        let tracks = media.tracks.filter { $0.label == label }
+        lanes.append(Lane(id: lane, kind: kind, name: name, participantTrack: tracks.count == 1 ? tracks.first?.id : nil))
       }
       let suffix = entry.suffix
       guard suffix.hasSuffix(".jitsi.mp4"), !suffix.contains("/"), !suffix.contains("\0"),
@@ -208,6 +317,6 @@ struct MovieProject {
     try audioFile.validate()
     let card = try await MovieCard.make()
     return MovieProject(media: media, audioFile: audioFile, journalFile: journalFile,
-      lanes: lanes, parts: parts, card: card)
+      heading: try recordingHeading(url, journal: data), lanes: lanes, parts: parts, card: card)
   }
 }

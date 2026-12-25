@@ -150,36 +150,46 @@ struct ModelPicker: View {
                 .foregroundStyle(selected ? Color.accentColor : Color.secondary.opacity(0.5))
                 .font(.system(size: 17))
               Text(model.title).font(.headline).fixedSize(horizontal: false, vertical: true)
-            }.contentShape(Rectangle())
+            }.frame(minHeight: manage ? 34 : nil).contentShape(Rectangle())
           }.buttonStyle(.plain)
             .disabled(job.phase == .running || (!item.installed && reason != nil))
             .accessibilityAddTraits(selected ? .isSelected : [])
             .help(item.installed ? "Выбрать по умолчанию" : "Скачать и выбрать")
         }
         Spacer(minLength: 0)
-        if item.installed || (manage && item.hasFolder) {
+        if manage {
+          if !item.installed && job.download?.model != model {
+            Button("Скачать") { job.install(model) }.actionStyle()
+              .disabled(reason != nil).help(reason ?? "Скачать " + model.title)
+              .fixedSize()
+          }
+          if item.installed || item.hasFolder {
+            Menu {
+              Button("Показать в Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([model.folder])
+              }
+              if item.installed {
+                Button("Проверить и обновить") { job.install(model) }.disabled(reason != nil)
+              }
+              Divider()
+              Button("Удалить модель…", role: .destructive) { confirmRemoval(model) }.disabled(reason != nil)
+            } label: {
+              Image(systemName: "ellipsis")
+            }.menuStyle(.button).menuIndicator(.hidden).actionStyle(icon: true)
+              .help(reason ?? "Действия с моделью").accessibilityLabel("Действия с моделью " + model.title)
+          }
+        } else if item.installed {
           icon("folder", "Показать в Finder") {
             NSWorkspace.shared.activateFileViewerSelecting([model.folder])
           }
-          if manage {
-            if item.installed {
-              icon(
-                "arrow.triangle.2.circlepath", "Проверить и обновить \(model.title)",
-                blocked: reason
-              ) { job.install(model) }
-            }
-            icon("trash", "Удалить \(model.title)", blocked: reason) { confirmRemoval(model) }
+        } else if job.download?.model != model {
+          icon("icloud.and.arrow.down", "Скачать \(model.title)", blocked: reason) {
+            job.install(model, select: true)
           }
         }
-        if !item.installed && job.download?.model != model {
-          icon("icloud.and.arrow.down", "Скачать \(model.title)", blocked: reason) {
-            job.install(model, select: !manage)
-          }.foregroundStyle(Color.accentColor)
-        }
       }
-      if model == .vad {
-        Text("Детектор речи для автозаписи вместе с GigaAM-v4").font(.caption).foregroundStyle(
-          .secondary)
+      if manage {
+        Text(model.purpose).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
       if let transfer = job.download, transfer.model == model {
         TransferView(transfer: transfer, stage: job.downloadStage) { job.cancelDownload() }
@@ -192,16 +202,17 @@ struct ModelPicker: View {
             )
             .help("Последнее изменение файлов на Mac · " + date.formatted())
           }
-        }.font(.caption).foregroundStyle(.secondary)
-        Text(item.path).font(.caption).foregroundStyle(.secondary)
-          .lineLimit(1).truncationMode(.middle).help(model.folder.path)
+        }.font(manage ? .callout : .caption).foregroundStyle(.secondary).help(model.folder.path)
+        if !manage {
+          Text(item.path).font(.caption).foregroundStyle(.secondary)
+            .lineLimit(1).truncationMode(.middle).help(model.folder.path)
+        }
       } else {
         Text(
           item.hasFolder
             ? "Неполная установка · Скачать недостающие файлы"
             : "Не установлена · Скачать " + bytesText(item.size)
-        ).font(.caption).foregroundStyle(
-          .secondary)
+        ).font(manage ? .callout : .caption).foregroundStyle(.secondary)
       }
       if let note = job.modelNotice, note.id == model {
         Text(note.text).font(.callout).foregroundStyle(note.error ? Color.red : Color.secondary)

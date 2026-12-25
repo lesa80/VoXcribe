@@ -284,16 +284,6 @@ import UniformTypeIdentifiers
     reply = ReplyDraft(row)
   }
 
-  func editVisibleReply() {
-    guard let document else { return }
-    let focus = files.playhead.focus
-    let visible = document.rows.filter { !$0.removed && focus.visible.contains($0.id) }
-    let active = visible.first { row in focus.hits.contains { $0.row == row.id } }
-    if let row = active ?? visible.first ?? document.rows.first(where: { !$0.removed }) {
-      editReply(row)
-    }
-  }
-
   func cancelReply() { reply = nil }
 
   func discardChanges() {
@@ -303,7 +293,7 @@ import UniformTypeIdentifiers
 
   private func replaceText(_ updated: String) {
     text = updated
-    let compare = showChanges && hasChanges
+    let compare = (chat ? showChanges : review) && hasChanges
     if compare != review { review = compare }
     else { rebuild() }
   }
@@ -327,7 +317,7 @@ import UniformTypeIdentifiers
   @Published var chat = true {
     didSet {
       guard oldValue != chat else { return }
-      if chat && hasChanges && showChanges && !review { review = true }
+      if !chat && review { review = false }
       else { rebuild() }
     }
   }
@@ -348,8 +338,24 @@ import UniformTypeIdentifiers
     savedText = saved
     text = draft ?? saved
     archive = source
-    if showChanges && hasChanges { review = true } else { rebuild() }
+    if asChat && source.normalization == nil && showChanges && hasChanges { review = true } else { rebuild() }
   }
+  // The project and the expanded text editor share pending edits and save changes as a copy.
+  func prepareProjectText(_ item: Media, path: URL, archive source: TranscriptArchive, saved: String) {
+    guard !locked, !showing, phase != .preparing, files.current?.id == item.url,
+      reply == nil, files.versions(item.url).contains(path) else { return }
+    if media?.url == item.url, resultURL == path, phase == .complete {
+      if !chat { chat = true }
+      return
+    }
+    reset()
+    media = item
+    ids = item.defaultIDs
+    loadDocument(source, saved: saved, draft: edits.removeValue(forKey: path), asChat: true)
+    resultURL = path
+    phase = .complete
+  }
+
   private func rebuild(debounce: Bool = false) {
     rebuildTask?.cancel()
     guard let media, let archive else { return }
@@ -369,6 +375,51 @@ import UniformTypeIdentifiers
     }
   }
 
+  @Published var activeReview: NormalizationReview?
+  @Published var languageWork: LanguageWork?
+  var reopenLanguage: URL?
+  @Published var launch: LanguageLaunch?
+  @Published var details: LanguageOrigin?
+  func processText(_ action: LanguageLaunch) {
+    guard applyReply() else { return }
+    if modified {
+      let alert = NSAlert()
+      alert.messageText = "Сохранить правки перед обработкой?"
+      alert.addButton(withTitle:"Сохранить копию и продолжить")
+      alert.addButton(withTitle:"Отмена")
+      guard alert.runModal() == .alertFirstButtonReturn else { return }
+      saveText()
+    }
+    if let work = languageWork {
+      if work.audio == media?.url && work.task == nil {
+        if let draft = work.draft {
+          openReview(draft)
+        } else { launch = work.launch }
+      }
+      else { problem = "Сначала завершите обработку текста для «\(work.audio.lastPathComponent)»." }
+      return
+    }
+    if !modified && resultURL != nil { launch = action }
+  }
+  @Published var artifacts = false
+  var languageOrigin: LanguageOrigin? {
+    archive?.normalization.flatMap { try? JSONDecoder().decode(LanguageOrigin.self,from:$0) }
+  }
+  func selectVersion(_ path: URL, time: Double? = nil) {
+    guard let media, !modified, reply == nil, files.versions(media.url).contains(path) else { return }
+    do {
+      let saved = try String(contentsOf:path,encoding:.utf8)
+      let source = TranscriptArchive.read(path,text:saved,duration:media.duration)
+      loadDocument(source,saved:saved,draft:edits.removeValue(forKey:path),asChat:time != nil || chat)
+      resultURL = path
+      files.rememberVersion(path, normalized: source.normalization != nil)
+      if let time {
+        artifacts = false
+        files.seek(media.url,to:time)
+        files.playhead.focus.follow()
+      }
+    } catch { problem = error.localizedDescription }
+  }
   @Published var resultURL: URL?
   func savePanel(name: String, type: UTType, folder: URL? = nil) -> URL? {
     let p = NSSavePanel()
@@ -387,9 +438,13 @@ import UniformTypeIdentifiers
     panel.allowedContentTypes = [.audio, .movie, .video]
     panel.level = .modalPanel
     NSApp.activate(ignoringOtherApps: true)
-    if panel.runModal() == .OK, let url = panel.url { open(url) }
+    if panel.runModal() == .OK, let url = panel.url { open(url, destination: .overview) }
+  }
+  func pendingEdits(for path: URL) -> Bool {
+    edits[path] != nil || (resultURL == path && (modified || reply != nil))
   }
   func allowsRemoval(_ urls: [URL]) -> Bool {
+    if let work = languageWork, urls.contains(work.audio) { return false }
     if phase == .preparing || requests.contains(where: { urls.contains($0.url) }) { return false }
     guard let url = media?.url, urls.contains(url) else { return true }
     return phase != .running && !(phase == .complete && resultURL == nil)
@@ -401,7 +456,7 @@ import UniformTypeIdentifiers
   var modified: Bool { text != savedText }
   var hasUnsavedEdits: Bool { reply?.changed == true || modified || !edits.isEmpty || (phase == .complete && resultURL == nil) }
   var locked: Bool { phase == .running || (phase == .complete && resultURL == nil) }
-  var displayedURL: URL? { files.editing?.clip.id ?? (showing ? loading ?? media?.url : nil) }
+  var displayedURL: URL? { files.movieEditor?.url ?? files.editing?.clip.id ?? (showing ? loading ?? media?.url : nil) }
 
   func showLive() {
     guard !files.multi, !files.exporting, !files.merging, !files.deleting,
@@ -411,12 +466,14 @@ import UniformTypeIdentifiers
     files.stopPlayback()
     files.hideAudio()
     showing = false
-    files.selection = []
     files.showingLive = true
   }
 
   func backToList() {
     guard files.editing?.saving != true else { return }
+    guard applyReply() else { return }
+    if phase == .preparing { reset() }
+    activeReview = nil
     files.hideAudio()
     files.showingLive = false
     showing = false
@@ -430,26 +487,6 @@ import UniformTypeIdentifiers
     files.edit(clip)
   }
 
-  func revealSelected() {
-    guard !files.showingLive, !files.multi, !files.deleting, !files.merging,
-      files.editing?.saving != true
-    else {
-      return
-    }
-    guard let clip = files.current else {
-      backToList()
-      return
-    }
-    guard displayedURL != clip.id else { return }
-    if media?.url == clip.id && locked {
-      revealJob()
-    } else if clip.done && !locked {
-      open(clip.id, existing: true)
-    } else {
-      showAudio(clip)
-    }
-  }
-
   func revealJob() {
     guard files.editing?.saving != true else { return }
     files.hideAudio()
@@ -458,7 +495,12 @@ import UniformTypeIdentifiers
     showing = true
   }
 
-  func open(_ file: URL, existing: Bool = false, asChat: Bool = true) {
+  enum Destination {
+    case transcript, documents, generate(Bool), repeatDocument(LanguageOrigin), reviewDraft(LanguageDraft), overview
+  }
+
+  func open(_ file: URL, existing: Bool = false, asChat: Bool = true,
+            version: URL? = nil, destination: Destination = .transcript, keepPlayback: Bool = false) {
     guard !files.deleting && files.pendingTrash == nil && files.editing?.saving != true else {
       return
     }
@@ -470,7 +512,7 @@ import UniformTypeIdentifiers
     if files.multi { files.chooseMany() }
     files.hideAudio()
     files.showingLive = false
-    files.stopPlayback()
+    if !keepPlayback || files.current?.id != file { files.stopPlayback() }
     reset()
     let request = loadID
     let autoRequested = requests.contains { $0.url == file }
@@ -487,7 +529,8 @@ import UniformTypeIdentifiers
         media = item
         ids = item.defaultIDs
         if files.current?.id != file { files.add(file) }
-        if existing || autoRequested, let url = files.transcript(file) {
+        if case .overview = destination { reset(); return }
+        if existing || autoRequested, let url = version ?? files.transcript(file) {
           let (saved, source) = try await Task.detached(priority: .userInitiated) {
             let saved = try String(contentsOf: url, encoding: .utf8)
             return (saved, TranscriptArchive.read(url, text: saved, duration: item.duration))
@@ -495,9 +538,22 @@ import UniformTypeIdentifiers
           guard loadID == request else { return }
           loadDocument(source, saved: saved, draft: edits.removeValue(forKey: url), asChat: asChat)
           resultURL = url
+          if case .transcript = destination { files.rememberVersion(url, normalized: source.normalization != nil) }
           phase = .complete
+          switch destination {
+          case .documents: artifacts = true
+          case .repeatDocument(let original): processText(LanguageLaunch(false, original: original))
+          case .reviewDraft(let draft): openReview(draft)
+          case .generate(let normalize): processText(LanguageLaunch(normalize))
+          default: break
+          }
+          if reopenLanguage == file, let work = languageWork, work.audio == file {
+            reopenLanguage = nil
+            processText(work.launch)
+          }
           return
         }
+        if case .documents = destination { artifacts = true }
         phase = .ready
       } catch {
         guard loadID == request else { return }
@@ -510,7 +566,9 @@ import UniformTypeIdentifiers
   func reset() {
     guard phase != .running else { return }
     reply = nil
+    activeReview = nil
     if modified, let resultURL { edits[resultURL] = text }
+    artifacts = false
     loadID = UUID()
     loading = nil
     media = nil
@@ -609,10 +667,16 @@ import UniformTypeIdentifiers
       path = alt
     }
     do {
-      self.archive = try archive.save(text, to: path)
+      var copy = archive
+      if let resultURL {
+        copy.parentFile = resultURL.path
+        copy.versionName = "Ручная правка"
+      }
+      self.archive = try copy.save(text, to: path)
       savedText = text
       resultURL = path
       files.noteText(path, for: media.url, paired: true)
+      files.rememberVersion(path, normalized: copy.normalization != nil)
     } catch { if !other { saveText(other: true) } else { problem = error.localizedDescription } }
   }
 }

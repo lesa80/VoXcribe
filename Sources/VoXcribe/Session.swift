@@ -36,7 +36,16 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     if meetingRecording { return true }
     return (conference.room == nil || (phase == .paused && !automatic)) && sources.contains(true)
   }
-  @Published var showingSettings = false
+  private(set) var settingsEdits: LanguageEdits?
+  @Published var showingSettings = false {
+    willSet {
+      if newValue != showingSettings { settingsEdits = newValue ? LanguageEdits() : nil }
+    }
+  }
+  func closeSettings() {
+    guard settingsEdits?.confirmDiscard() != false else { return }
+    showingSettings = false
+  }
   @Published var hideLibrary = false
   @Published var dropping = false
   private(set) var processing: ProcessingTime?
@@ -90,7 +99,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
           && transcription.displayedURL == recordings.current?.id)
         || (transcription.phase == .complete && transcription.chat
           && !transcription.modified && !transcription.locked))
-      && recordings.playing == nil && recordings.editing?.playing != true
+      && recordings.movieEditor == nil && recordings.playing == nil && recordings.editing?.playing != true
       && recordings.editing?.selection == nil && recordings.editing?.splitPlan == nil
       && recordings.editing?.history.isEmpty != false
   }
@@ -212,11 +221,14 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
   }
   func toggle(_ i: Int) {
     if sources[i] {
+      removeSpeechTrigger(i)
       session?.disable(i)
       meters.waveforms.clear(i)
       if i == 1 { meters.clearSystemWarning() }
       sources[i] = false
       if !sources.contains(true) && phase == .recording { pause() }
+    } else if segmented && i == 1 && appFilter.ids?.isEmpty == true {
+      problem = "Выберите приложения в настройках автозаписи."
     } else if phase == .recording {
       asking = true
       Task {
@@ -251,10 +263,19 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     guard sources[index] else { return }
     session?.disable(index)
     do { try enable(index) } catch {
-      sources[index] = false
-      problem = error.localizedDescription
-      if !sources.contains(true) { pause() }
+      sourceFailed(index, message: error.localizedDescription)
     }
+  }
+  private func sourceFailed(_ index: Int, message: String) {
+    // Losing a device must not turn an automatic clip into an unbounded manual recording.
+    if automatic && speechTriggers == [index] {
+      finish()
+      sources[index] = false
+      meters.waveforms.clear(index)
+    } else {
+      toggle(index)
+    }
+    problem = message
   }
   private func enableBackup() {
     let message = "Резерв недоступен. "
@@ -281,6 +302,50 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
   var autoEnabled: Bool { meetingContext ? conference.options.automatic : automatic }
 
   var speechEnabled: Bool { automatic || speechSuspended }
+  @Published private var speechTriggers = Set<Int>()
+  func speechTrigger(_ index: Int) -> Bool {
+    speechEnabled && speechTriggers.contains(index)
+  }
+  func setSpeechTrigger(_ index: Int, enabled: Bool) {
+    guard canToggleSpeech, sources[index], enabled != speechTrigger(index) else { return }
+    var next = speechEnabled ? speechTriggers : []
+    if enabled { next.insert(index) } else { next.remove(index) }
+    updateSpeechTriggers(next)
+  }
+
+  private func removeSpeechTrigger(_ index: Int) {
+    guard speechTrigger(index) else { return }
+    updateSpeechTriggers(speechTriggers.subtracting([index]))
+  }
+
+  private func updateSpeechTriggers(_ next: Set<Int>) {
+    let enabled = !next.isEmpty
+    if enabled && phase != .idle && !speechEnabled && !validateSpeechSettings() { return }
+    speechTriggers = next
+    if enabled && speechEnabled {
+      if automatic { session?.setSpeechTriggers(next) }
+      return
+    }
+    if speechSuspended || (capturing && !segmented) {
+      // A manual file keeps recording until Stop, then the selected triggers take over.
+      speechSuspended = enabled
+    } else if enabled && phase == .idle {
+      record(auto: true)
+    } else if segmented && capturing && enabled != automatic, let session {
+      if enabled { session.setSpeechTriggers(next) }
+      // The detector may already have opened a file since the last UI tick.
+      if session.setSpeechDetection(enabled) {
+        manualContinuation = !enabled
+        meters.clearSystemWarning()
+        waiting = false
+        silence = 0
+        checkingSpeech = false
+        changeIcon?()
+      } else {
+        finish()
+      }
+    }
+  }
   var canToggleSpeech: Bool {
     !busy && !asking && pendingAutoStop == nil && conference.room == nil
       && (speechEnabled || manualContinuation || sources.contains(true))
@@ -425,29 +490,6 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     }
     restoreSpeechIfNeeded()
   }
-  func toggleAuto(_ enabled: Bool) {
-    guard canToggleSpeech, enabled != speechEnabled else { return }
-    if speechSuspended || (capturing && !segmented) {
-      // Enabling the trigger during a manual recording must not split it on silence.
-      if enabled && !validateSpeechSettings() { return }
-      speechSuspended = enabled
-    } else if enabled && phase == .idle {
-      record(auto: true)
-    } else if segmented && capturing && enabled != automatic, let session {
-      // The UI can be one meter tick behind the detector. Decide on the audio queue.
-      if session.setSpeechDetection(enabled) {
-        manualContinuation = !enabled
-        meters.clearSystemWarning()
-        waiting = false
-        silence = 0
-        checkingSpeech = false
-        changeIcon?()
-      } else {
-        finish()
-      }
-    }
-  }
-
   private func validateSpeechSettings() -> Bool {
     transcription.refreshModels()
     guard transcription.autoReady else {
@@ -503,7 +545,10 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     }
     let continuing = phase == .paused
     if !continuing {
-      if auto && !validateSpeechSettings() { return }
+      if auto {
+        speechTriggers = speechTriggers.filter { sources[$0] }
+        guard !speechTriggers.isEmpty, validateSpeechSettings() else { return }
+      }
       setAutomatic(auto)
       saveError = false
     }
@@ -523,7 +568,10 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
           speechSuspended = true
           return
         }
-        if !continuing { session = try Recorder(destination: destination, automatic: automatic) }
+        if !continuing {
+          session = try Recorder(destination: destination, automatic: automatic)
+          if automatic { session?.setSpeechTriggers(speechTriggers) }
+        }
         session?.resume()
         for i in 0...1 where sources[i] { try enable(i) }
         phase = .recording
@@ -602,8 +650,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
       meters.updateSystemAudio(rms: rms[1], enabledAt: enabledAt[1], now: now)
     }
     if sources[0] && rec.stalled(0, since: enabledAt[0]) {
-      toggle(0)
-      problem = "Микрофон не передаёт данные. Проверьте доступ и устройство."
+      sourceFailed(0, message: "Микрофон не передаёт данные. Проверьте доступ и устройство.")
     }
   }
   func pause() {
@@ -733,7 +780,8 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
           }
         }
         let follow = phase == .idle && exports.count == 1 && !recordings.multi && !recordings.search
-          && !showingSettings && !transcription.showing && recordings.editing == nil && recordings.playing == nil
+          && !showingSettings && !transcription.showing && recordings.movieEditor == nil
+          && recordings.editing == nil && recordings.playing == nil
         let videos = (try? Export.videoFiles(in: job.folder)) ?? []
         if FileManager.default.fileExists(atPath: job.folder.appendingPathComponent(Export.journalFile).path) {
           recordings.noteMeeting(for: file, videos: videos)

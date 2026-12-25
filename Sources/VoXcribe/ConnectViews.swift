@@ -25,7 +25,7 @@ struct ConnectSettings: View {
               .blue.gradient, in: RoundedRectangle(cornerRadius: 11))
           VStack(alignment: .leading, spacing: 3) {
             Text("Jitsi Meet").font(.title3.bold())
-            Text("Показывать на панели записи").font(.callout).foregroundStyle(.secondary)
+            Text("Показывать на главном экране").font(.body).foregroundStyle(.secondary)
           }
           Spacer(minLength: 0)
           Toggle("Показывать Jitsi Meet", isOn: $meeting.options.available)
@@ -41,25 +41,19 @@ struct ConnectSettings: View {
               VStack(alignment: .leading, spacing: 3) {
                 Text(meeting.site.name.isEmpty ? "Сайт встречи" : meeting.site.title)
                   .font(.headline).lineLimit(1).help(meeting.site.title)
-                Text(meeting.site.host).font(.callout).foregroundStyle(.secondary).textSelection(
+                Text(meeting.site.host).font(.body).foregroundStyle(.secondary).textSelection(
                   .enabled)
                 if !meeting.site.embeddedHost.isEmpty {
-                  Text("Сервер Jitsi Meet · " + meeting.site.server).font(.caption).foregroundStyle(
+                  Text("Сервер Jitsi Meet · " + meeting.site.server).font(.callout).foregroundStyle(
                     .secondary
                   )
                   .textSelection(.enabled)
                 }
               }
               Spacer(minLength: 0)
-              Button {
-                meeting.editSite(true)
-              } label: {
-                Image(systemName: "pencil")
-              }
-              .actionStyle(icon: true).help("Изменить название и адреса").accessibilityLabel(
-                "Изменить сайт"
-              )
-              .disabled(meeting.recording)
+              Button("Изменить") { meeting.editSite(true) }.actionStyle().fixedSize()
+                .help("Изменить название и адреса").accessibilityLabel("Изменить сайт")
+                .disabled(meeting.recording)
             }
           }
           if meeting.prepared {
@@ -70,6 +64,10 @@ struct ConnectSettings: View {
       }.padding(16).settingsPanel()
 
       if meeting.options.available {
+        if meeting.recording {
+          Label("Параметры записи можно изменить после завершения встречи.", systemImage: "lock")
+            .foregroundStyle(.secondary)
+        }
         if columns {
           HStack(alignment: .top, spacing: 14) {
             behavior
@@ -83,7 +81,7 @@ struct ConnectSettings: View {
         Label(
           "Предупредите участников о записи. У других участников индикатор записи Jitsi Meet не появится.",
           systemImage: "info.circle"
-        ).font(.callout).foregroundStyle(.secondary)
+        ).font(.body).foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
       } else {
         Text(
@@ -99,11 +97,11 @@ struct ConnectSettings: View {
       field("Название на панели и в именах файлов", "Jitsi Meet", $meeting.draft.name)
       field("Сайт встречи", "meet.jit.si", $meeting.draft.host)
       field(
-        "Сервер встроенного Jitsi Meet", "Совпадает с сайтом встречи", $meeting.draft.embeddedHost)
+        "Сервер Jitsi Meet (необязательно)", "Совпадает с сайтом встречи", $meeting.draft.embeddedHost)
       Text(
-        "Укажите домены HTTPS без пути к комнате. Последнее поле нужно, если сайт встраивает конференцию с другого домена."
+        "Укажите домен без https:// и пути к комнате. Заполните последнее поле, только если встреча открывается на другом сервере."
       )
-      .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if !meeting.siteError.isEmpty { Text(meeting.siteError).foregroundStyle(.orange) }
       HStack {
         Spacer(minLength: 0)
@@ -136,17 +134,13 @@ struct ConnectSettings: View {
               meeting.reloadNeeded ? .orange : meeting.online ? Color.green : .secondary
             )
             .frame(width: 7, height: 7)
-            Text(meeting.browserStatus).font(.callout).foregroundStyle(.secondary)
+            Text(meeting.browserStatus).font(.body).foregroundStyle(.secondary)
           }
         }
         Spacer(minLength: 0)
-        Button {
-          meeting.check()
-        } label: {
-          Image(systemName: "arrow.clockwise")
-        }
-        .actionStyle(icon: true).help("Проверить связь").accessibilityLabel("Проверить связь")
-        .disabled(meeting.recording)
+        Button("Проверить") { meeting.check() }.actionStyle().fixedSize()
+          .help("Проверить связь").accessibilityLabel("Проверить связь")
+          .disabled(meeting.recording)
         Menu {
           Button("Обновить расширение…") { meeting.install(update: true) }
             .disabled(meeting.recording || meeting.editingSite)
@@ -160,7 +154,7 @@ struct ConnectSettings: View {
           .help("Управление расширением").accessibilityLabel("Управление расширением")
       }
       if !meeting.message.isEmpty {
-        Text(meeting.message).font(.callout).foregroundStyle(.secondary)
+        Text(meeting.message).font(.body).foregroundStyle(.secondary)
       }
       Button {
         withAnimation(.easeInOut(duration: 0.15)) { meeting.showHelp.toggle() }
@@ -168,8 +162,8 @@ struct ConnectSettings: View {
         HStack(spacing: 6) {
           Image(systemName: "chevron.right").font(.caption.bold())
             .rotationEffect(.degrees(meeting.showHelp ? 90 : 0)).accessibilityHidden(true)
-          Text("Как подключить расширение").font(.callout)
-        }.foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+          Text("Как подключить расширение").font(.body.weight(.medium))
+        }.foregroundStyle(Color.accentColor).frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
           .contentShape(Rectangle())
       }.buttonStyle(.plain).accessibilityValue(meeting.showHelp ? "Развёрнуто" : "Свёрнуто")
       if meeting.showHelp {
@@ -178,7 +172,7 @@ struct ConnectSettings: View {
           Text(
             "2. При первой установке выберите «Загрузить распакованное расширение». Нажмите ⇧⌘G и вставьте путь к папке. После смены адреса нажмите ⟳ на карточке VoXcribe Connect."
           )
-          Text(ConnectInstaller.folder.path).font(.caption.monospaced()).textSelection(.enabled)
+          Text(ConnectInstaller.folder.path).font(.body.monospaced()).textSelection(.enabled)
             .foregroundStyle(.secondary)
           HStack {
             Button(meeting.copied ? "Скопировано" : "Копировать путь") {
@@ -189,7 +183,7 @@ struct ConnectSettings: View {
           }
           Text(
             "3. Нажмите значок VoXcribe Connect. Обновите вкладку встречи перед следующим звонком.")
-        }.font(.callout).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
+        }.font(.body).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
       }
     }
   }
@@ -219,10 +213,10 @@ struct ConnectSettings: View {
         }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 256, alignment: .trailing)
       }
       Text("Выберите источники в меню «Видео» на панели Jitsi Meet. Каждый поток сохраняется отдельным MP4 рядом с аудиозаписью. Разрешение и частота ограничены исходным потоком.")
-        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if meeting.needsVideoUpdate {
         Label("Обновите VoXcribe Connect в настройках интеграции и перезагрузите расширение в Chrome.",
-          systemImage: "arrow.clockwise").font(.callout).foregroundStyle(.orange)
+          systemImage: "arrow.clockwise").font(.body).foregroundStyle(.orange)
       }
     }.padding(16).settingsPanel().disabled(meeting.recording)
   }
@@ -232,10 +226,10 @@ struct ConnectSettings: View {
       Label("Встреча", systemImage: "video").font(.headline)
       Divider()
       if meeting.ignoringJitsi {
-        Label("На панели записи выключен переключатель «Учитывать встречи Jitsi».", systemImage: "video.slash.fill")
-          .font(.callout).foregroundStyle(.secondary)
+        Label("Включите Jitsi Meet в блоке «Мониторинг встреч».", systemImage: "video.slash.fill")
+          .font(.body).foregroundStyle(.secondary)
       }
-      SettingSwitch(title: "Запускать VoXcribe при входе", isOn: $meeting.options.launch)
+      SettingSwitch(title: "Открывать VoXcribe при входе во встречу", isOn: $meeting.options.launch)
         .disabled(meeting.ignoringJitsi)
       SettingSwitch(title: "Показывать дорожки при подключении", isOn: $meeting.options.monitor)
         .disabled(meeting.ignoringJitsi)
@@ -247,9 +241,9 @@ struct ConnectSettings: View {
         }.labelsHidden().fixedSize()
       }.frame(minHeight: 28)
       Text(
-        "В блоке «Автозапись» включите «При входе в Jitsi Meet», чтобы записывать встречи автоматически. Автозапись по речи на время встречи приостанавливается."
+        "В блоке «Источники» включите «Авто» рядом с Jitsi Meet, чтобы записывать встречи при входе. Автозапись по речи на время встречи приостанавливается."
       )
-      .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }.padding(16).frame(
       maxWidth: .infinity, maxHeight: columns ? .infinity : nil, alignment: .topLeading
     ).settingsPanel()
@@ -265,10 +259,30 @@ struct ConnectSettings: View {
         SettingSwitch(title: "Общий микс голосов", isOn: $meeting.options.mix)
       }.disabled(meeting.recording)
       Text("Резервная дорожка включает весь звук Mac, в том числе другие приложения и уведомления.")
-        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }.padding(16).frame(
       maxWidth: .infinity, maxHeight: columns ? .infinity : nil, alignment: .topLeading
     ).settingsPanel()
+  }
+}
+
+/// Both cards use the same provider list. A connection outage must not erase an automation.
+struct MeetingMonitor: Identifiable {
+  let id: String
+  let title: String
+  let enabled: Binding<Bool>
+  let automatic: Binding<Bool>
+  let online: Bool
+  let canSetAuto: Bool
+  let recording: Bool
+
+  @MainActor static func configured(_ meeting: Conference) -> [Self] {
+    guard meeting.options.available else { return [] }
+    return [Self(id: "jitsi", title: meeting.site.title,
+                 enabled: Binding(get: { meeting.followsJitsi }, set: { meeting.followsJitsi = $0 }),
+                 automatic: Binding(get: { meeting.options.automatic }, set: { meeting.setAuto($0) }),
+                 online: meeting.online || meeting.connected,
+                 canSetAuto: meeting.prepared || meeting.options.automatic, recording: meeting.recording)]
   }
 }
 
@@ -325,21 +339,35 @@ struct MeetingControls: View {
   }
 
   var body: some View {
-    RecordingOptionsCard(compact: compact) {
-      HStack(spacing: 9) {
-        connection
-        videoMenu.fixedSize().disabled(meeting.ignoringJitsi)
+    VStack(alignment: .leading, spacing: 5) {
+      HStack {
+        Text("Мониторинг встреч").font(.headline)
+        Spacer()
+        Button { meeting.settings() } label: { Image(systemName: "gearshape") }
+          .buttonStyle(.plain).foregroundStyle(.secondary).help("Настройки интеграций")
+      }.padding(.horizontal, 5)
+      RecordingOptionsCard(compact: compact) {
+        ForEach(MeetingMonitor.configured(meeting)) { monitor in
+          Toggle(isOn: monitor.enabled) {
+            Label(monitor.title, systemImage: monitor.enabled.wrappedValue ? "eye" : "eye.slash")
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }.tint(.blue).disabled(monitor.recording)
+            .accessibilityLabel("Учитывать встречи " + monitor.title)
+            .help(monitor.recording ? "Сначала остановите запись встречи" :
+              "При отключении вход в комнату не влияет на запись. Настройка автозаписи сохранится.")
+          if monitor.enabled.wrappedValue {
+            Divider()
+            HStack(spacing: 6) {
+              connection
+              if monitor.online || monitor.recording {
+                videoMenu.fixedSize()
+              } else {
+                Button("Проверить") { meeting.settings() }.buttonStyle(.link).fixedSize()
+              }
+            }
+          }
+        }
       }
-      Divider()
-      HStack(spacing: 9) {
-        Image(systemName: meeting.followsJitsi ? "eye" : "eye.slash")
-          .frame(width: 20).foregroundStyle(.secondary).accessibilityHidden(true)
-        Text("Учитывать встречи Jitsi").frame(maxWidth: .infinity, alignment: .leading)
-        Toggle("Учитывать встречи Jitsi", isOn: $meeting.followsJitsi)
-          .labelsHidden().tint(.blue).disabled(meeting.recording)
-      }
-      .help(meeting.recording ? "Сначала остановите запись встречи" :
-        "Выключите, чтобы вход в Jitsi не влиял на обычную запись и ожидание речи. Выбор сохранится после перезапуска.")
     }
   }
 
@@ -355,11 +383,6 @@ struct MeetingControls: View {
             meeting.connected ? .green : meeting.online ? .accentColor : .secondary)
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 5) {
-            Text(meeting.site.title).fontWeight(.semibold).lineLimit(1)
-            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-              .foregroundStyle(.secondary).accessibilityHidden(true)
-          }
           Group {
             if meeting.recording && !meeting.tabLive && !meeting.tabProblem.isEmpty {
               Label("Проверьте захват вкладки", systemImage: "exclamationmark.triangle.fill")

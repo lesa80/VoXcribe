@@ -119,8 +119,8 @@ import SwiftUI
     precondition(session.recordingCommand == .pause && session.allows(.stop))
     job.showLive()
     precondition(files.showingLive && files.current == nil)
-    job.revealSelected()
-    precondition(files.showingLive)
+    job.showLive()
+    precondition(files.showingLive && files.current == nil && !job.showing)
     let host = NSHostingView(rootView: Widget(state: session))
     func layout(_ width: CGFloat, _ height: CGFloat) {
       host.frame = NSRect(x: 0, y: 0, width: width, height: height)
@@ -166,7 +166,8 @@ import SwiftUI
     let transcript = folder.appendingPathComponent("previous.txt")
     try Data("test".utf8).write(to: transcript)
     files.noteText(transcript, for: saved)
-    job.revealSelected()
+    guard let selected = files.current, selected.id == saved, selected.done else { preconditionFailure("Missing project transcript") }
+    job.open(selected.id, existing: selected.done)
     precondition(job.phase == .preparing && session.mayPreviewTracks)
     job.showLive()
     precondition(job.phase == .idle && files.showingLive)
@@ -226,7 +227,7 @@ import SwiftUI
     precondition(!session.allows(.start) && !session.automatic && !session.capturing)
     precondition(session.recordingCommand == .startMeeting && session.allows(.startMeeting))
     session.perform(.start)
-    session.toggleAuto(true)
+    session.setSpeechTrigger(0, enabled: true)
     session.primaryAction()
     _ = try send("start", id: UUID().uuidString)
     precondition(!session.capturing && !session.busy && conference.canStart)
@@ -324,9 +325,9 @@ import SwiftUI
     if job.autoReady {
       session.appFilter.restricted = false
       session.sources = [false, true]
-      session.toggleAuto(true)
+      session.setSpeechTrigger(1, enabled: true)
       waitFor { session.phase == .recording && session.waiting }
-      precondition(session.allows(.recordNow))
+      precondition(session.allows(.recordNow) && session.speechTrigger(1) && !session.speechTrigger(0))
       let listening = session.recorder
       conference.setIgnoringJitsi(true)
       _ = try send("room")
@@ -341,6 +342,7 @@ import SwiftUI
       try endSyntheticMeeting()
       waitFor { session.phase == .recording && session.automatic && session.waiting }
       waitFor { session.exports.isEmpty }
+      precondition(session.speechTrigger(1) && !session.speechTrigger(0))
       session.perform(.recordNow)
       precondition(session.manualContinuation && session.speechEnabled && session.hasActiveRecording)
       let manualRecorder = session.recorder!
@@ -369,7 +371,7 @@ import SwiftUI
       try endSyntheticMeeting()
       waitFor { session.phase == .recording && session.waiting && session.exports.isEmpty && session.pendingSaves == 0 }
       precondition(session.problem == nil && files.clips.count == 7)
-      session.toggleAuto(false)
+      session.setSpeechTrigger(1, enabled: false)
       waitFor { session.phase == .idle }
       print("PASS both auto triggers, immediate manual start, active speech handoff and rearming")
     }
@@ -380,7 +382,7 @@ import SwiftUI
     if job.autoReady {
       session.appFilter.restricted = false
       session.sources = [false, true]
-      session.toggleAuto(true)
+      session.setSpeechTrigger(1, enabled: true)
       RunLoop.main.run(until: Date().addingTimeInterval(0.1))
       precondition(session.automatic && session.waiting)
       _ = try send("room")
@@ -388,7 +390,7 @@ import SwiftUI
       _ = try send("end")
       RunLoop.main.run(until: Date().addingTimeInterval(0.1))
       precondition(!session.speechSuspended && session.automatic && session.waiting)
-      session.toggleAuto(false)
+      session.setSpeechTrigger(1, enabled: false)
       precondition(session.phase == .idle)
       print("PASS speech waiting suspended and restored after leaving Jitsi")
     }

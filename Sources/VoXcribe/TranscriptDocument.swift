@@ -7,6 +7,13 @@ struct TranscriptArchive: Codable {
   let duration: Double
   let original: String
   let segments: [Chunk]
+  // The original ASR remains the review baseline. Each normalized version owns
+  // an independent, timed baseline for the player and later manual edits.
+  var normalization: Data?
+  var aligned: [Chunk]?
+  var alignedText: String?
+  var parentFile: String?
+  var versionName: String?
   struct Revision: Codable {
     let savedAt: Date
     let start: Int
@@ -136,6 +143,32 @@ struct TranscriptDocument {
     display += value
     lengthUTF16 += value.utf16.count
   }
+  struct Voice: Identifiable {
+    enum ID: Hashable { case track(Int), label(String) }
+    struct Turn {
+      let row: Int
+      let start: Double
+      let end: Double
+    }
+    let id: ID
+    let name: String
+    var turns = [Turn]()
+    var seconds = 0.0
+
+    // Search message boundaries, not the individual cues inside a merged message.
+    func neighbors(at time: Double?) -> (previous: Turn?, active: Turn?, next: Turn?) {
+      guard let time else { return (nil, nil, turns.first) }
+      var lo = 0, hi = turns.count
+      while lo < hi {
+        let mid = (lo + hi) / 2
+        if turns[mid].start <= time + 0.0005 { lo = mid + 1 } else { hi = mid }
+      }
+      let current = lo > 0 && (turns[lo - 1].end > time || abs(turns[lo - 1].start - time) < 0.001)
+      let before = lo - (current ? 2 : 1)
+      return (before >= 0 ? turns[before] : nil, current ? turns[lo - 1] : nil, lo < turns.count ? turns[lo] : nil)
+    }
+  }
+  private(set) var voices = [Voice]()
   private(set) var rows = [Row]()
   private(set) var changes = [Change]()
   private(set) var cues = [Cue]()
@@ -204,10 +237,11 @@ struct TranscriptDocument {
     let groups: [[Chunk]]
     let names: [String]
     let old: [Part]
-    init(_ archive: TranscriptArchive, _ labels: [String]) {
-      groups = Chunk.grouped(archive.segments)
+    init(_ archive: TranscriptArchive, _ labels: [String], review: Bool) {
+      let aligned = review ? nil : archive.aligned
+      groups = aligned?.map { [$0] } ?? Chunk.grouped(archive.segments)
       names = Array(Set(labels + archive.segments.map(\.label)))
-      old = TranscriptDocument.split(archive.original, labels: names)
+      old = TranscriptDocument.split(aligned == nil ? archive.original : archive.alignedText ?? archive.original, labels: names)
     }
   }
   private struct Rendered {
@@ -227,7 +261,8 @@ struct TranscriptDocument {
   init(archive: TranscriptArchive, text: String, labels: [String], review: Bool,
        previous: TranscriptDocument? = nil, replacement: (NSRange, String)? = nil) {
     self.review = review
-    let index = previous?.baseIndex ?? Baseline(archive, labels)
+    let previous = archive.aligned != nil && previous?.review != review ? nil : previous
+    let index = previous?.baseIndex ?? Baseline(archive, labels, review: review)
     baseIndex = index
     let groups = index.groups
     let old = index.old
@@ -250,7 +285,7 @@ struct TranscriptDocument {
     } else if let previous, previous.sourceText.utf8.elementsEqual(text.utf8) {
       current = previous.sourceParts
     } else {
-      current = archive.original.utf8.elementsEqual(text.utf8) ? old : Self.split(text, labels: index.names)
+      current = (review ? archive.original : archive.alignedText ?? archive.original).utf8.elementsEqual(text.utf8) ? old : Self.split(text, labels: index.names)
     }
     sourceText = text
     sourceParts = current
@@ -327,6 +362,28 @@ struct TranscriptDocument {
         sourceBody: part.sourceBody, clean: part.body, removed: false, changes: Array(changes[start...]), cues: phrases))
     }
     if review { for i in next..<old.count { appendDeleted(old[i], labels: labels) } }
+    voices = labels.enumerated().map { Voice(id: .track($0.offset), name: $0.element) }
+    var extras = [String:Int]()
+    for row in rows where !row.removed {
+      // TXT stamps round to milliseconds. Seek to the precise first cue to activate the right row.
+      guard let start = row.cues.first?.start, start.isFinite, start >= 0, start <= archive.duration else { continue }
+      let index: Int
+      if let track = row.track, labels.indices.contains(track) {
+        index = track
+      } else if let existing = extras[row.label] {
+        index = existing
+      } else {
+        index = voices.count
+        extras[row.label] = index
+        voices.append(Voice(id: .label(row.label), name: row.label.isEmpty ? "Запись" : row.label))
+      }
+      let end = row.cues.map(\.end).max() ?? start
+      voices[index].turns.append(.init(row: row.id, start: start, end: end))
+      for cue in row.cues { voices[index].seconds += max(0, cue.end - cue.start) }
+    }
+    for index in voices.indices {
+      voices[index].turns.sort { ($0.start, $0.row) < ($1.start, $1.row) }
+    }
     cues.sort { ($0.start,$0.row) < ($1.start,$1.row) }
     for cue in cues { maxEnds.append(max(maxEnds.last ?? 0, cue.end)) }
   }

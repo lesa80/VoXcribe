@@ -19,6 +19,14 @@ struct RecordingTrash: Identifiable {
       self.device = device
       self.inode = inode
     }
+    func sameFile(as other: Self) -> Bool {
+      device == other.device && inode == other.inode
+    }
+
+    func sameVersion(as other: Self) -> Bool {
+      sameFile(as: other) && size == other.size && modified == other.modified
+    }
+
     func validate() throws {
       guard try File(id) == self else {
         throw Failure("Файл изменён или заменён. Повторите выбор.")
@@ -53,6 +61,7 @@ struct RecordingTrash: Identifiable {
     artifacts = links.keys.sorted { $0.path < $1.path }.compactMap {
       guard links[$0]?.isSubset(of: targets) == true,
         $0.pathExtension.lowercased() == "txt" || $0.lastPathComponent.hasSuffix(".transcript.json")
+          || $0.lastPathComponent.hasSuffix(".artifact.json") || $0.lastPathComponent.hasSuffix(".artifact.md")
           || $0.lastPathComponent.hasSuffix(".jitsi.json") || $0.lastPathComponent.hasSuffix(".jitsi.mp4")
       else {
         return nil

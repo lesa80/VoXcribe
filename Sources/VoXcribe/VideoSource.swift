@@ -14,6 +14,12 @@ enum VideoSource: String, CaseIterable, Codable {
 }
 
 struct VideoClip: Codable {
+  // Repeated fragments of a single participant belong to one source.
+  func laneParticipant(index: Int) -> String? {
+    guard source == .screen || source == .cameras else { return nil }
+    return participant ?? "clip-\(index)"
+  }
+
   let suffix: String
   let source: VideoSource
   let participant: String?

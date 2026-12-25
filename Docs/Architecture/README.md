@@ -1,6 +1,6 @@
 # Архитектура VoXcribe
 
-[Руководство](../Guide.md) · [Сборка и тесты](../Development.md) · [Формат данных](TRANSCRIPT.md)
+[Руководство](../Guide.md) · [Сборка и тесты](../Development.md) · [Модель данных](DATA_MODEL.md) · [Формат расшифровки](TRANSCRIPT.md)
 
 Приложение использует SwiftUI для интерфейса и AppKit для окна, меню и значка в строке состояния. [Entry.swift](../../Sources/VoXcribe/Entry.swift) запускает графическое приложение или дочерний процесс распознавания. Раскладка панелей определяется [размером окна](../../Sources/VoXcribe/WorkspaceLayout.swift).
 

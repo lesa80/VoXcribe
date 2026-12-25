@@ -77,7 +77,6 @@ private struct SourceRow: View {
   @ObservedObject var state: Session
   let index: Int
   let height: CGFloat
-  var small = false
   private var mic: Bool { index == 0 }
   private var name: String { mic ? "Микрофон" : "Системный звук" }
   private var tint: Color { mic ? .blue : .purple }
@@ -114,38 +113,20 @@ private struct SourceRow: View {
         Text(route.title).lineLimit(1).truncationMode(.middle)
         Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
       }.foregroundStyle(.secondary).font(.system(size: 12))
-    }.menuStyle(.borderlessButton).menuIndicator(.hidden).controlSize(.small)
+    }.menuStyle(.borderlessButton).menuIndicator(.hidden)
       .fixedSize(horizontal: false, vertical: true).help(route.title)
   }
 
   var body: some View {
     let color: Color = enabled ? tint : .secondary
-    VStack(spacing: small ? 4 : 9) {
-      HStack(spacing: 10) {
+    VStack(spacing: 3) {
+      HStack(spacing: 8) {
         Image(systemName: mic ? "mic.fill" : "speaker.wave.2.fill")
-          .font(.system(size: 16, weight: .medium)).foregroundStyle(color)
-          .frame(width: 34, height: 34).background(color.opacity(0.115), in: Circle())
-        VStack(alignment: .leading, spacing: 3) {
-          HStack(spacing: 8) {
-            Text(name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-            if !mic && state.meetingContext {
-              Text("Резерв").font(.caption).foregroundStyle(.secondary)
-            }
-            if mic && enabled && state.automatic && state.phase == .recording {
-              Text(state.noiseDB.map { "Фон \($0 < 0 ? "−" : "")\(abs($0)) дБFS" } ?? "Замер фона…")
-                .font(.system(size: 11)).foregroundStyle(
-                  .secondary
-                )
-                .lineLimit(1).help(
-                  "Оценка фонового шума микрофона относительно максимального цифрового уровня")
-            }
-          }
-          if state.meetingContext && mic {
-            Text("Микрофон конференции").font(.caption).foregroundStyle(.secondary)
-          } else {
-            devices.disabled(state.meetingRecording)
-          }
-        }.layoutPriority(1).frame(maxWidth: .infinity, alignment: .leading)
+          .font(.system(size: 15, weight: .medium)).foregroundStyle(color)
+          .frame(width: 28, height: 30).background(color.opacity(0.115), in: Circle())
+        Text(mic ? "Микрофон" : state.meetingContext ? "Резерв" : "Система")
+          .font(.system(size: 14, weight: .semibold)).lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
         Toggle(
           name,
           isOn: Binding(
@@ -162,16 +143,33 @@ private struct SourceRow: View {
               }
             })
         )
-        .labelsHidden().toggleStyle(.switch).tint(tint).accessibilityLabel(name)
+        .labelsHidden().toggleStyle(.switch).tint(tint).accessibilityLabel("В запись · " + name)
         .disabled(
           state.meetingRecording
             || (!state.meetingContext && route.devices.isEmpty && !enabled))
+        .frame(width: 58)
+        .help(state.meetingContext ? name + " встречи" : "Включить дорожку в запись")
+        if !state.meetingContext {
+          let hint = enabled ? "Речь с этого источника запускает запись и продлевает её" : "Сначала включите источник в запись"
+          Toggle("Автозапись по речи · " + name, isOn: Binding(
+            get: { state.speechTrigger(index) },
+            set: { state.setSpeechTrigger(index, enabled: $0) }
+          )).labelsHidden().disabled(!enabled || !state.canToggleSpeech)
+            .frame(width: 54).help(hint).accessibilityHint(hint)
+        }
       }
+      Group {
+        if state.meetingContext && mic {
+          Text("Микрофон встречи").font(.callout).foregroundStyle(.secondary)
+        } else {
+          devices.disabled(state.meetingRecording)
+        }
+      }.padding(.leading, 35).frame(maxWidth: .infinity, alignment: .leading)
       SignalView(
         bars: state.meters.waveforms[index].bars, tint: color, name: name, height: height,
         waitingForSystemAudio: !mic && state.meters.waitingForSystemAudio
       ).opacity(enabled ? 1 : 0.52)
-    }.padding(.horizontal, small ? 12 : 17).padding(.vertical, small ? 8 : 13).controlSurface(translucent: true)
+    }
   }
 }
 
@@ -249,24 +247,39 @@ private struct RecordingActions: View {
 
   var body: some View {
     GeometryReader { bounds in
-      HStack(spacing: 5) {
-        status
-        if state.waiting && state.phase == .recording {
-          action(.recordNow, tint: .accentColor, textOnly: bounds.size.width < 350)
-          action(.pause, iconOnly: true)
-        } else if state.capturing && !state.waiting {
-          action(state.recordingCommand, tint: state.phase == .paused ? .accentColor : nil,
-                 iconOnly: bounds.size.width < 375)
-          action(.stop, tint: .red)
-        } else if !state.busy {
-          action(state.recordingCommand, tint: .accentColor)
+      if compact && !state.busy && state.phase == .idle {
+        Button { state.perform(state.recordingCommand) } label: {
+          Label(state.recordingCommand.title, systemImage: state.recordingCommand.symbol)
+            .font(.system(size: 14, weight: .semibold)).frame(maxWidth: .infinity)
+        }.actionStyle(.accentColor).controlSize(.large)
+          .disabled(!state.allows(state.recordingCommand)).help(caption)
+          .frame(maxHeight: .infinity)
+      } else {
+        HStack(spacing: 5) {
+          if compact && state.capturing && !state.waiting {
+            Text(clockText(state.elapsed)).monospacedDigit().font(.headline)
+              .foregroundStyle(color).frame(maxWidth: .infinity).help(caption)
+          } else if !compact || state.busy || state.phase == .paused {
+            status
+          } else { Spacer(minLength: 0) }
+          if state.waiting && state.phase == .recording {
+            action(.recordNow, tint: .accentColor, textOnly: bounds.size.width < 350)
+            action(.pause, iconOnly: true)
+          } else if state.capturing && !state.waiting {
+            action(state.recordingCommand, tint: state.phase == .paused ? .accentColor : nil,
+                   iconOnly: bounds.size.width < 375)
+            action(.stop, tint: .red)
+          } else if !state.busy {
+            action(state.recordingCommand, tint: .accentColor)
+          }
+          if compact && !state.hasActiveRecording && !state.busy && state.phase != .paused { Spacer(minLength: 0) }
         }
+        .controlSize(compact ? .regular : .extraLarge)
+        .padding(.leading, 14).padding(.trailing, 5)
+        .frame(width: bounds.size.width, height: bounds.size.height)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: Capsule(style: .circular))
+        .overlay(Capsule(style: .circular).strokeBorder(.primary.opacity(0.10)).allowsHitTesting(false))
       }
-      .controlSize(compact ? .large : .extraLarge)
-      .padding(.leading, 14).padding(.trailing, 5)
-      .frame(width: bounds.size.width, height: bounds.size.height)
-      .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: Capsule(style: .circular))
-      .overlay(Capsule(style: .circular).strokeBorder(.primary.opacity(0.10)).allowsHitTesting(false))
     }.frame(height: compact ? 44 : 58)
   }
 }
@@ -296,12 +309,14 @@ private struct MeetingOffer: View {
   }
 }
 
-private struct AutomaticRecording: View {
+private struct SourcePanel: View {
   @ObservedObject var state: Session
   @ObservedObject var filter: AppFilter
   @ObservedObject var meeting: Conference
-  @AppStorage("stopAfter") private var seconds = 30
   let compact: Bool
+  let wave: CGFloat
+  @AppStorage("stopAfter") private var seconds = 30
+  @AppStorage("settingsPage") private var settingsPage = 0
 
   private var speechDetail: String {
     if meeting.room != nil {
@@ -320,38 +335,57 @@ private struct AutomaticRecording: View {
       return filter.selected.values.sorted().joined(separator: ", ") + " · " + String(seconds)
         + " с без речи"
     }
-    return "Пауза без речи · " + String(seconds) + " с"
+    if !state.speechEnabled { return "Автозапись по речи" }
+    return state.phase == .paused ? "Ожидание на паузе" : state.autoLabel
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: compact ? 5 : 8) {
-      Text("Автозапись").font(.headline).padding(.leading, 4)
-      RecordingOptionsCard(compact: compact) {
-        HStack(spacing: 9) {
-          Image(systemName: "waveform").frame(width: 20).foregroundStyle(.secondary)
-          VStack(alignment: .leading, spacing: 2) {
-            Text("При появлении речи")
-            HStack(spacing: 4) {
-              ElapsedTime(time: state.autoProcessing)
-              Text(speechDetail).lineLimit(1).truncationMode(.middle).help(speechDetail)
-            }.font(.caption).foregroundStyle(.secondary)
-          }.frame(maxWidth: .infinity, alignment: .leading)
-          Toggle("При появлении речи", isOn: Binding(
-            get: { state.speechEnabled }, set: state.toggleAuto
-          )).labelsHidden().disabled(!state.canToggleSpeech).accessibilityHint(speechDetail)
+    let monitors = MeetingMonitor.configured(meeting).filter { $0.enabled.wrappedValue }
+    RecordingOptionsCard(compact: compact) {
+      HStack(spacing: 8) {
+        HStack(spacing: 5) {
+          Text("Источники").font(.headline)
+          Button { settingsPage = 1; state.showingSettings = true } label: {
+            Image(systemName: "gearshape").frame(width: 24, height: 24)
+          }.buttonStyle(.plain).foregroundStyle(.secondary)
+            .help("Настройки автозаписи").accessibilityLabel("Настройки автозаписи")
+        }.frame(maxWidth: .infinity, alignment: .leading)
+        if !state.meetingContext {
+          Text("В запись").frame(width: 58).help("Какие дорожки попадут в файл")
+          Text("Авто").frame(width: 54).help("Автоматический запуск записи")
+        } else {
+          Text("Звук встречи").lineLimit(1)
         }
-        if meeting.options.available {
-          Divider()
-          HStack(spacing: 9) {
-            Image(systemName: "person.2").frame(width: 20).foregroundStyle(.secondary)
-            Text("При входе в Jitsi Meet").lineLimit(1).minimumScaleFactor(0.85)
-              .frame(maxWidth: .infinity, alignment: .leading)
-            Toggle("При входе в Jitsi Meet", isOn: Binding(
-              get: { meeting.options.automatic }, set: meeting.setAuto
-            )).labelsHidden().disabled(!meeting.prepared && !meeting.options.automatic)
+      }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
+      Divider()
+      SourceRow(state: state, index: 0, height: wave)
+      Divider()
+      SourceRow(state: state, index: 1, height: wave)
+      if !state.meetingContext || state.speechEnabled {
+        HStack(spacing: 5) {
+          ElapsedTime(time: state.autoProcessing)
+          Text(speechDetail).lineLimit(2).help(speechDetail)
+          Spacer(minLength: 0)
+          if state.automatic, state.sources[0], let db = state.noiseDB {
+            Text("Фон \(db) дБFS").fixedSize().help("Уровень фонового шума микрофона")
+          } else if state.transcription.autoReady && !filter.restricted && !state.meetingContext {
+            Text("Пауза · \(seconds) с").fixedSize().help("Пауза без речи до завершения записи")
           }
-          .disabled(meeting.ignoringJitsi)
-          .foregroundStyle(meeting.ignoringJitsi ? Color.secondary : .primary)
+        }.font(.caption).foregroundStyle(.secondary)
+      }
+      ForEach(monitors) { monitor in
+        Divider()
+        HStack(spacing: 8) {
+          Image(systemName: "person.2.fill").foregroundStyle(Color.teal)
+            .frame(width: 28, height: 30).background(Color.teal.opacity(0.115), in: Circle())
+          VStack(alignment: .leading, spacing: 2) {
+            Text(monitor.title).font(.system(size: 14, weight: .semibold))
+            Text("Автозапись при входе")
+              .font(.caption).foregroundStyle(.secondary)
+          }.frame(maxWidth: .infinity, alignment: .leading)
+          Toggle("Автозапись при входе в " + monitor.title, isOn: monitor.automatic)
+            .labelsHidden().disabled(!monitor.canSetAuto).frame(width: 54)
+            .help("Записывать при входе в " + monitor.title)
         }
       }
     }
@@ -360,7 +394,6 @@ private struct AutomaticRecording: View {
 
 struct Widget: View {
   static let breakpoint = WorkspaceLayout.pairWidth
-  @AppStorage("stackWhenWide") private var stackWhenWide = false
   @ObservedObject var files: Recordings
   @ObservedObject var state: Session
   @ObservedObject var job: Transcription
@@ -368,11 +401,6 @@ struct Widget: View {
     self.state = state
     self.files = state.recordings
     self.job = state.transcription
-  }
-  private func library(narrow: Bool, choice: Bool = false, stacked: Bool = false) -> some View {
-    Library(
-      m: files, job: job, state: state, active: state.hasActiveRecording,
-      folder: state.recordingFolder, narrow: narrow, choice: choice, stacked: stacked)
   }
   @ViewBuilder private var content: some View {
     if let setup = job.setup {
@@ -383,72 +411,66 @@ struct Widget: View {
   }
   private var workspace: some View {
     GeometryReader { g in
-      let layout = WorkspaceLayout(
-        size: g.size, compact: state.hideLibrary, stackWhenWide: stackWhenWide)
-      let detail = !files.multi && (files.showingLive || job.showing || files.editing != nil)
-      let alongside = layout.persistentDetail
-      HStack(spacing: 0) {
-        let stacked = layout.mode == .stacked && !state.showingSettings
-        if !state.showingSettings {
-          VStack(spacing: 0) {
-            CaptureDeck(state: state, height: g.size.height, stacked: stacked)
-              .fixedSize(horizontal: false, vertical: stacked)
-            if stacked {
-              Divider()
-              library(narrow: true, choice: layout.allowsChoice, stacked: true)
-            }
-          }.frame(width: layout.captureWidth)
-        }
-        if state.showingSettings {
-          SettingsView(
-            meeting: state.conference, folder: state.recordingFolder, filter: state.appFilter,
-            transcription: job,
-            recordingStatus: (state.capturing || state.busy)
-              ? state.status + " · " + clockText(state.elapsed) : nil
-          ) { state.showingSettings = false }
-        } else {
-          if layout.mode == .triple || (layout.mode == .pair && !detail) {
-            library(narrow: alongside, choice: layout.allowsChoice).frame(
-              width: layout.libraryWidth
-            )
-            .overlay(alignment: .leading) { Divider() }
-          }
-          if alongside || (layout.mode == .pair && detail) {
-            Group {
-              if files.showingLive {
-                LiveTracksPane(meeting: state.conference, state: state, back: !alongside)
-              } else {
-                DetailPane(job: job, files: files, back: !alongside)
+      let layout = WorkspaceLayout(size: g.size, compact: state.hideLibrary)
+      let editor = !files.multi && (job.showing || files.editing != nil || files.movieEditor != nil)
+      if state.showingSettings, let edits = state.settingsEdits {
+        SettingsView(
+          meeting: state.conference, folder: state.recordingFolder, filter: state.appFilter,
+          transcription: job, edits: edits,
+          recordingStatus: (state.capturing || state.busy)
+            ? state.status + " · " + clockText(state.elapsed) : nil
+        ) { state.closeSettings() }
+      } else if layout.compact {
+        CaptureDeck(state: state, height: g.size.height, stacked: false)
+      } else {
+        HStack(spacing: 0) {
+          if !editor && (!files.projectFocus || files.multi || files.showingLive || files.current == nil) {
+            VStack(spacing: 0) {
+              if !files.multi {
+                ScrollView {
+                  VStack(spacing: 12) {
+                    RecordingActions(state: state, compact: true)
+                    if let room = state.meetingOffer { MeetingOffer(state: state, room: room) }
+                    if state.recovery != nil && state.phase == .idle {
+                      Button("Восстановить незавершённую запись") { state.recover() }.actionStyle()
+                    }
+                    SourcePanel(state: state, filter: state.appFilter, meeting: state.conference, compact: true, wave: g.size.height < 725 ? 16 : 28)
+                    if state.conference.options.available {
+                      MeetingControls(meeting: state.conference, state: state, compact: true)
+                    }
+                  }.padding(.horizontal, 14).padding(.vertical, 12)
+                    .disabled(state.asking || state.busy || state.pendingAutoStop != nil)
+                }.scrollBounceBehavior(.basedOnSize)
+                  .frame(maxHeight: max(240, g.size.height - (state.hasActiveRecording ? 188 : 159)))
+                  .fixedSize(horizontal: false, vertical: true)
               }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .overlay(alignment: .leading) { Divider() }
+              Library(m: files, job: job, state: state, active: state.hasActiveRecording,
+                      folder: state.recordingFolder)
+            }.frame(width: layout.sidebar)
+              .background(LinearGradient(colors: [.blue.opacity(0.055), .cyan.opacity(0.08), .indigo.opacity(0.12)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+              .background(Color(nsColor: .windowBackgroundColor))
+            Divider()
           }
+          VStack(spacing: 0) {
+            WorkspaceBar(state: state, job: job, files: files, movie: files.movieJob, editor: editor)
+            Divider()
+            if files.showingLive {
+              LiveTracksPane(meeting: state.conference, state: state, back: true)
+            } else if editor {
+              DetailPane(job: job, files: files)
+            } else if files.multi {
+              ContentUnavailableView("Выберите проекты", systemImage: "checklist",
+                description: Text("Отметьте записи слева, чтобы объединить их или переместить в Корзину."))
+            } else if let clip = files.current {
+              ProjectOverview(clip: clip, files: files, job: job).id(clip.id)
+            } else {
+              ContentUnavailableView("Проекты", systemImage: "waveform",
+                description: Text("Выберите проект слева, начните запись или импортируйте файл."))
+            }
+          }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Color(nsColor: .textBackgroundColor))
         }
-      }
-      .onChange(of: state.hasActiveRecording) { _, active in
-        if active && alongside && !state.meetingRecording && state.mayPreviewTracks {
-          job.showLive()
-        }
-      }
-      .onChange(of: alongside, initial: true) { _, now in
-        if now && !job.showing && files.editing == nil { job.revealSelected() }
-      }
-      .onChange(of: files.current?.id) { _, _ in
-        if alongside && !files.multi { job.revealSelected() }
-      }
-      .onChange(of: job.showing || files.editing != nil) { _, active in
-        if alongside && !active && !files.multi && !files.deleting && !files.exporting
-          && files.current != nil && job.problem == nil
-        {
-          job.revealSelected()
-        }
-      }
-      .onChange(of: files.multi) { _, multi in
-        if !multi && (alongside || job.displayedURL != nil) { job.revealSelected() }
-      }
-      .onChange(of: files.deleting || files.merging || files.exporting) { _, busy in
-        if !busy && alongside { job.revealSelected() }
       }
     }
   }
@@ -468,7 +490,7 @@ struct Widget: View {
           DispatchQueue.main.async {
             state.hideLibrary = false
             state.showRecordings?()
-            job.open(url)
+            job.open(url, destination: .overview)
           }
         }
       }
@@ -528,13 +550,10 @@ private struct CaptureDeck: View {
     return VStack(spacing: spacing) {
       TimerDisplay(state: state, small: small)
       if let offer { MeetingOffer(state: state, room: offer) }
-      ForEach(0...1, id: \.self) { i in
-        SourceRow(state: state, index: i, height: wave, small: compactRows)
-      }
       if state.recovery != nil && state.phase == .idle {
         Button("Восстановить незавершённую запись") { state.recover() }.actionStyle()
       }
-      AutomaticRecording(state: state, filter: state.appFilter, meeting: state.conference, compact: compactRows)
+      SourcePanel(state: state, filter: state.appFilter, meeting: state.conference, compact: compactRows, wave: wave)
       if meeting {
         MeetingControls(meeting: state.conference, state: state, compact: compactRows)
       }

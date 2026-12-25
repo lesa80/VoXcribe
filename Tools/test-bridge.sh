@@ -45,7 +45,28 @@ extension Recorder {
 }
 SWIFT
 swiftc -target arm64-apple-macos14.2 "$d/host.swift" -o "$bundle/Helpers/VoXcribeBridge"
-swiftc -target arm64-apple-macos14.2 "$d/src/"*.swift Tools/ConnectIntegration.swift -o "$bundle/MacOS/Fixture"
+# Build the fixture with the real document renderer. SwiftPM resolves its C modules
+# on both Xcode and standalone Command Line Tools, whose object layouts differ.
+if [[ ! -d .build/checkouts/swift-cmark ]]; then swift package resolve; fi
+cp -R Vendor/MarkdownUI "$d/MarkdownUI"
+cp Tools/ConnectIntegration.swift "$d/src/"
+cat > "$d/Package.swift" <<'SWIFT'
+// swift-tools-version: 5.10
+import PackageDescription
+let package = Package(
+  name: "ConnectFixture", platforms: [.macOS("14.2")],
+  dependencies: [.package(path: "swift-cmark")],
+  targets: [
+    .target(name: "MarkdownUI", dependencies: [
+      .product(name: "cmark-gfm", package: "swift-cmark"),
+      .product(name: "cmark-gfm-extensions", package: "swift-cmark")
+    ], path: "MarkdownUI", exclude: ["LICENSE", "README.md"]),
+    .executableTarget(name: "Fixture", dependencies: ["MarkdownUI"], path: "src")
+  ])
+SWIFT
+ln -s "$PWD/.build/checkouts/swift-cmark" "$d/swift-cmark"
+swift build --package-path "$d" --product Fixture
+cp "$(swift build --package-path "$d" --show-bin-path)/Fixture" "$bundle/MacOS/Fixture"
 "$bundle/MacOS/Fixture" "$d" &
 app=$!
 # Let the in-process room scenarios finish before Chromium starts posting its own roster.

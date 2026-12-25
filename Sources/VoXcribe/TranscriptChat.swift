@@ -5,12 +5,65 @@ struct TranscriptChat: View {
   let media: Media
   @ObservedObject var job: Transcription
   @ObservedObject var focus: TranscriptFocus
-  private var target: Int? { focus.hits.first?.row }
+  var previewPath: URL?
+  var normalized = false
+  var messagesOnly = false
+  private var preview: Bool { previewPath != nil }
+  private struct Destination: Equatable {
+    let row: Int?
+    let jump: Int
+    let editing: Int?
+  }
 
   var body: some View {
+    if messagesOnly { messages } else { expanded }
+  }
+
+  private var expanded: some View {
+    GeometryReader { area in
+      let column = WorkspaceLayout.voiceWidth(area.size.width)
+      HStack(alignment: .top, spacing: 14) {
+        if let column {
+          VStack(alignment: .leading, spacing: 10) {
+            Text("Дорожки и участники").font(.title3.bold()).frame(height: 32)
+            navigation
+          }.frame(width: column)
+          Divider()
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          if preview || column == nil {
+            HStack(spacing: 8) {
+              if let previewPath {
+                Text("Чат").font(.title3.bold())
+                if normalized {
+                  Text("Нормализованный").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Button {
+                  job.open(media.url, existing: true, version: previewPath, keepPlayback: true)
+                } label: {
+                  Label("Развернуть", systemImage: "arrow.up.left.and.arrow.down.right")
+                }.actionStyle().fixedSize().disabled(job.locked).help(previewPath.lastPathComponent)
+              }
+              if column == nil {
+                VoicePopover(doc: doc, media: media, files: job.files, focus: focus, editing: !preview && job.reply != nil)
+              }
+            }.frame(height: 32)
+          }
+          messages
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+    }
+  }
+
+  private var navigation: some View {
+    VoiceList(voices: doc.voices, media: media, files: job.files, focus: focus, editing: !preview && job.reply != nil)
+  }
+
+  private var messages: some View {
     ScrollViewReader { proxy in
       ScrollView {
-        LazyVStack(spacing: 16) {
+        LazyVStack(spacing: preview ? 12 : 16) {
           ForEach(doc.rows) { row in
             bubble(row).id(row.id)
               .background(GeometryReader { geo in
@@ -34,26 +87,22 @@ struct TranscriptChat: View {
             id >= 0 && frame.maxY > 0 && frame.minY < bounds.height ? id : nil
           } : fullyVisible)
         }
-        .onAppear { scroll(proxy, force: true) }
-        .onChange(of: target) { _, _ in scroll(proxy) }
-        .onChange(of: job.reply?.row.id) { _, id in
-          if let id { proxy.scrollTo(id, anchor: .center) }
-        }
-        .onChange(of: focus.jump) { _, _ in
-          if let id = job.reply?.row.id { proxy.scrollTo(id, anchor: .center) }
-          else { scroll(proxy, force: true) }
+        .onChange(of: Destination(row: focus.chatRow, jump: focus.jump,
+                                  editing: preview ? nil : job.reply?.row.id), initial: true) { old, next in
+          let manual = old.jump != next.jump
+          if let editing = next.editing {
+            if manual || old.editing != editing { proxy.scrollTo(editing, anchor: .center) }
+            return
+          }
+          guard focus.following, let row = next.row, manual || !focus.visible.contains(row) else { return }
+          // One scroll per destination, without an in-flight animation competing with the next click.
+          proxy.scrollTo(row, anchor: .center)
         }
     }
   }
 
-  private func scroll(_ proxy: ScrollViewProxy, force: Bool = false) {
-    guard job.reply == nil, focus.following, let target, force || !focus.visible.contains(target) else { return }
-    withAnimation(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.22)) {
-      proxy.scrollTo(target, anchor: UnitPoint(x: 0.5,y: 0.4))
-    }
-  }
   private func seek(_ time: Double) {
-    job.files.play(media.url, from: min(time, media.duration))
+    job.files.seek(media.url, to: min(time, media.duration))
     if job.reply == nil { focus.follow() }
   }
 
@@ -61,9 +110,7 @@ struct TranscriptChat: View {
     let mic = row.label == "Микрофон" || (media.isMeeting && row.label == "Вы")
     let system = row.label == "Система"
     let right = mic || (!media.isMeeting && !system && (row.track ?? 0) % 2 == 1)
-    let color: Color = mic ? .blue : media.isMeeting
-      ? [Color.teal, .orange, .purple, .indigo, .pink][max(0, row.track ?? 0) % 5]
-      : system ? .purple : .teal
+    let color = voiceColor(track: row.track, name: row.label, media: media)
     let name = row.label.isEmpty ? "Запись" : row.label
     let hits = focus.hits.filter { $0.row == row.id }
     let active = !hits.isEmpty
@@ -79,13 +126,13 @@ struct TranscriptChat: View {
               Label(clockText(time), systemImage: active ? "speaker.wave.2.fill" : "play.fill")
                 .labelStyle(.titleAndIcon).font(.caption.monospacedDigit())
                 .foregroundStyle(active ? color : Color.secondary)
-            }.buttonStyle(.plain).help("Слушать с этой реплики")
+            }.buttonStyle(.plain).help("Перейти к реплике")
           }
           if row.removed {
             Text("Удалено").foregroundStyle(.red).font(.caption)
-          } else if job.reply?.row.id == row.id {
+          } else if !preview && job.reply?.row.id == row.id {
             Text("Редактирование").foregroundStyle(color).font(.caption)
-          } else {
+          } else if !preview {
             Button { job.editReply(row) } label: {
               ViewThatFits(in: .horizontal) {
                 Label("Править", systemImage: "square.and.pencil")
@@ -103,7 +150,7 @@ struct TranscriptChat: View {
               .disabled(job.reply != nil)
           }
         }.font(.callout).padding(.horizontal, 4)
-        if let draft = job.reply, draft.row.id == row.id {
+        if !preview, let draft = job.reply, draft.row.id == row.id {
           ReplyEditor(draft: draft, job: job, color: color)
         } else {
           ChatBody(row: row, doc: doc, color: color, hits: hits, seek: seek, manual: focus.suspend)
@@ -112,10 +159,12 @@ struct TranscriptChat: View {
             .padding(.horizontal, 14).padding(.vertical, 10)
             .background(color.opacity(active ? 0.17 : 0.095), in: shape)
             .overlay(shape.strokeBorder(color.opacity(active ? 0.45 : 0), lineWidth: 1).allowsHitTesting(false))
-            .help("Двойной щелчок — слушать с этой фразы")
+            .help("Двойной щелчок — перейти к этой фразе")
             .contextMenu {
-              Button("Править реплику") { job.editReply(row) }
-                .disabled(row.removed || job.reply != nil)
+              if !preview {
+                Button("Править реплику") { job.editReply(row) }
+                  .disabled(row.removed || job.reply != nil)
+              }
               Button("Скопировать реплику") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(row.clean, forType: .string)

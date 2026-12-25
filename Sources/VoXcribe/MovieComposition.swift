@@ -81,8 +81,10 @@ final class MovieCard {
 struct MovieComposition {
   let asset: AVMutableComposition
   let video: AVVideoComposition
+  let original: AVAsset
+  var presentation = MoviePresentation()
   let audio: AVAudioMix
-  let inputs: [RecordingTrash.File]
+  var inputs: [RecordingTrash.File]
   let fps: Int
   let endTime: CMTime
   var duration: Double { endTime.seconds }
@@ -215,7 +217,7 @@ struct MovieComposition {
       mutable.instructions = instructions
       video = mutable
     }
-    return Self(asset: asset, video: video, audio: mix, inputs: inputs, fps: choice.fps,
+    return Self(asset: asset, video: video, original: media.asset, audio: mix, inputs: inputs, fps: choice.fps,
       endTime: endTime, card: project.card)
   }
 }

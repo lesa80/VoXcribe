@@ -68,8 +68,44 @@ struct Clip: Identifiable {
   }
   // Only saved files belong to selection, persistence and bulk actions.
   @Published var showingLive = false
+  @Published var projectFocus = false
+  @Published var projectLane: Int?
+  @Published var originalPath: URL?
+  @Published var normalizedPath: URL?
+  private var lastText = [URL: ProjectSection]()
+  var lastTranscript: ProjectSection? { selection.first.flatMap { lastText[$0] } }
+  @Published var projectSection: ProjectSection? {
+    didSet {
+      if let file = selection.first, let section = projectSection, section == .transcript || section == .normalized {
+        lastText[file] = section
+      }
+    }
+  }
+  private var browsing: [URL: (ProjectSection?, URL?, URL?, Int?, URL?)] = [:]
+  func rememberVersion(_ path: URL, normalized: Bool) {
+    if normalized { normalizedPath = path } else { originalPath = path }
+    if projectSection == nil || projectSection == .chat || projectSection == .normalized || projectSection == .transcript {
+      projectSection = normalized ? .normalized : .transcript
+    }
+  }
+  @Published var projectDocument: URL?
   @Published var selection = [URL]() {
-    didSet { if showingLive && !selection.isEmpty { showingLive = false } }
+    didSet {
+      if showingLive && !selection.isEmpty { showingLive = false }
+      if selection.first != oldValue.first {
+        if let old = oldValue.first {
+          browsing[old] = (projectSection, originalPath, normalizedPath, projectLane, projectDocument)
+        }
+        let saved = selection.first.flatMap { browsing[$0] }
+        projectSection = saved?.0
+        originalPath = saved?.1
+        normalizedPath = saved?.2
+        projectLane = saved?.3
+        projectDocument = saved?.4
+        projectFocus = false
+        stopPlayback()
+      }
+    }
   }
   @Published var multi = false
   @Published var hover: URL?
@@ -85,6 +121,8 @@ struct Clip: Identifiable {
   @Published var playing: URL?
   let playhead = TranscriptPlayhead()
   private var periodic: Any?
+  private var seekGeneration = 0
+  private var seeking = false
   private var player: AVPlayer?
   private var playbackStatus: NSKeyValueObservation?
   private var observer: NSObjectProtocol?
@@ -110,16 +148,34 @@ struct Clip: Identifiable {
 
   func showMovie(_ file: URL) {
     guard videoFor == file, editing?.saving != true else { return }
+    hideAudio()
+    let position = playhead.position(file)
     stopPlayback()
-    editing?.stop()
-    let editor = MovieEditor(url: file, restoring: movieChoices[file])
+    let pinned = (defaults.dictionary(forKey:"movieTranscriptVersions") as? [String:String])?[file.path]
+      .map { URL(fileURLWithPath:$0) }
+    let editor = MovieEditor(url: file, restoring: movieChoices[file], transcript: pinned ?? transcript(file),
+      defaults: defaults)
+    editor.playback.initialPosition = position
+    editor.versions = versions(file)
+    editor.chatVersion = transcript(file)
+    editor.pinnedText = pinned
+    editor.pin = { [weak self] path in
+      guard let self else { return }
+      var map = defaults.dictionary(forKey:"movieTranscriptVersions") as? [String:String] ?? [:]
+      map[file.path] = path?.path
+      defaults.set(map,forKey:"movieTranscriptVersions")
+    }
     editor.playback.beforePlay = { [weak self] in self?.stopPlayback() }
     editor.changed = { [weak self] choice in self?.movieChoices[file] = choice }
     movieEditor = editor
   }
 
   func closeMovie() {
-    movieEditor?.playback.pause()
+    guard let movie = movieEditor else { return }
+    movie.playback.pause()
+    if current?.id == movie.url {
+      playhead.move(to: movie.playback.initialPosition ?? movie.playback.seconds, url: movie.url)
+    }
     movieEditor = nil
   }
 
@@ -135,6 +191,9 @@ struct Clip: Identifiable {
     closeMovie()
     guard let editor = editing, !editor.saving else { return }
     editor.stop()
+    if current?.id == editor.clip.id {
+      playhead.move(to: editor.sourcePosition, url: editor.clip.id)
+    }
     if hasAudioEdits(editor.clip.id) { drafts[editor.clip.id] = editor }
     editing = nil
   }
@@ -142,10 +201,13 @@ struct Clip: Identifiable {
   func edit(_ clip: Clip) {
     closeMovie()
     guard editing?.saving != true, !deleting else { return }
-    stopPlayback()
     if editing?.clip.id == clip.id { return }
     hideAudio()
-    editing = drafts.removeValue(forKey: clip.id) ?? EditSession(clip: clip)
+    let position = playhead.position(clip.id)
+    stopPlayback()
+    let session = drafts.removeValue(forKey: clip.id) ?? EditSession(clip: clip)
+    session.startAt(position)
+    editing = session
   }
 
   @Published var pendingTrash: RecordingTrash?
@@ -181,7 +243,7 @@ struct Clip: Identifiable {
       guard unique.insert(file).inserted else { return nil }
       metadata[file] = info
       return Clip(id: file, date: info?.date ?? Date(), fileSize: info?.size, seconds: info?.seconds ?? 0,
-        source: info?.source ?? "Файл", done: texts[path]?.contains { $0.lowercased().hasSuffix(".txt") } == true)
+        source: info?.source ?? "Файл", done: texts[path]?.contains { $0.lowercased().hasSuffix(".txt") && !$0.hasSuffix(".artifact.txt") } == true)
     }
     selection = Array(clips.prefix(1).map(\.id))
     pending = clips.map(\.id)[...]
@@ -228,9 +290,23 @@ struct Clip: Identifiable {
     return .init(size: size, modified: modified, date: values.creationDate ?? modified,
       seconds: media.duration, source: source)
   }
+  func versions(_ file: URL) -> [URL] {
+    (texts[file.path] ?? []).filter {
+      $0.lowercased().hasSuffix(".txt") && !$0.hasSuffix(".artifact.txt") && FileManager.default.fileExists(atPath:$0)
+    }.map { URL(fileURLWithPath:$0) }
+  }
+  func documents(_ file: URL) -> [URL] {
+    (texts[file.path] ?? []).filter { $0.hasSuffix(".artifact.json") && FileManager.default.fileExists(atPath:$0) }
+      .reversed().map { URL(fileURLWithPath:$0) }
+  }
+  func noteDocument(_ urls: [URL], for file: URL) {
+    objectWillChange.send()
+    texts[file.path,default:[]] += urls.map(\.path)
+    defaults.set(texts,forKey:"transcriptHistory")
+  }
   func transcript(_ file: URL) -> URL? {
     guard let path = texts[file.path]?.last(where: {
-      $0.lowercased().hasSuffix(".txt") && FileManager.default.fileExists(atPath: $0)
+      $0.lowercased().hasSuffix(".txt") && !$0.hasSuffix(".artifact.txt") && FileManager.default.fileExists(atPath: $0)
     })
     else {
       return nil
@@ -348,7 +424,9 @@ struct Clip: Identifiable {
     stopIfLoaded(urls)
     let result = await plan.move(includeArtifacts: includeArtifacts)
     if let url = job.media?.url, result.removed.contains(url) { job.reset() }
-    for url in result.removed { texts.removeValue(forKey: url.path) }
+    var pins = defaults.dictionary(forKey:"movieTranscriptVersions") as? [String:String] ?? [:]
+    for url in result.removed { texts.removeValue(forKey: url.path); pins[url.path] = nil }
+    defaults.set(pins,forKey:"movieTranscriptVersions")
     defaults.set(texts, forKey: "transcriptHistory")
     forget(result.removed)
     if !multi && !showingLive && selection.isEmpty { selection = Array(clips.prefix(1).map(\.id)) }
@@ -385,6 +463,8 @@ struct Clip: Identifiable {
     playbackStatus = nil
     if let periodic { player?.removeTimeObserver(periodic) }
     periodic = nil
+    seekGeneration += 1
+    seeking = false
     playhead.move(to: 0, url: nil)
     player?.pause()
     player = nil
@@ -405,9 +485,18 @@ struct Clip: Identifiable {
       startPlayer(url, from: seconds, play: play)
       return
     }
+    // Only the latest seek may release the clock. Earlier seeks finish asynchronously.
+    seekGeneration += 1
+    let generation = seekGeneration
+    seeking = true
     playhead.move(to: seconds, url: url)
-    player.seek(to: CMTime(seconds: seconds, preferredTimescale: 1000),
-      toleranceBefore: .zero, toleranceAfter: .zero)
+    player.seek(to: CMTime(seconds: seconds, preferredTimescale: 60000),
+      toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+      Task { @MainActor in
+        guard let self, self.seekGeneration == generation else { return }
+        self.seeking = false
+      }
+    }
     if play { playing = url; player.rate = playhead.speed }
   }
   func play(_ url: URL, from seconds: Double? = nil) {
@@ -430,7 +519,7 @@ struct Clip: Identifiable {
       }
       return
     }
-    startPlayer(url, from: 0, play: true)
+    startPlayer(url, from: playhead.position(url), play: true)
   }
   private func startPlayer(_ url: URL, from seconds: Double, play: Bool) {
     editing?.stop()
@@ -441,7 +530,7 @@ struct Clip: Identifiable {
     periodic = active.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 20), queue: .main) {
       [weak self, weak active] _ in
       MainActor.assumeIsolated {
-        guard let self, let active, self.player === active else { return }
+        guard let self, let active, self.player === active, !self.seeking, self.playing == url else { return }
         let time = active.currentTime().seconds
         if time.isFinite { self.playhead.move(to: max(time,0), url: url) }
       }
@@ -518,5 +607,59 @@ struct Clip: Identifiable {
         problem = "Запись объединена. Исходники оставлены на месте. " + error.localizedDescription
       }
     }
+  }
+}
+
+extension Recordings {
+  func removeVersion(_ path: URL, for file: URL, job: Transcription, info: ProjectSummary) throws -> Bool {
+    let sidecar = TranscriptArchive.sidecar(path)
+    let paired = texts[file.path]?.contains(sidecar.path) == true && FileManager.default.fileExists(atPath: sidecar.path)
+    let targets = paired ? [path, sidecar] : [path]
+    func validate() throws {
+      guard versions(file).contains(path), !deleting, pendingTrash == nil,
+            !job.pendingEdits(for: path), job.allowsRemoval([file]), !movieJob.uses([file] + targets)
+      else { throw Failure("Сохраните изменения и дождитесь окончания обработки проекта.") }
+      if (defaults.dictionary(forKey: "movieTranscriptVersions") as? [String:String])?.values.contains(path.path) == true {
+        throw Failure("Версия выбрана для субтитров. Сначала смените версию в монтаже видео.")
+      }
+      if try LanguageDraft.list(file).contains(where: { $0.origin.source == path.path }) {
+        throw Failure("Эта версия нужна черновику. Сначала завершите проверку нормализации.")
+      }
+      guard !texts.contains(where: { owner, paths in owner != file.path && targets.contains { paths.contains($0.path) } })
+      else { throw Failure("Версия используется в другом проекте.") }
+    }
+    try validate()
+    let stamps = try targets.map { try RecordingTrash.File($0) }
+    let related = documents(file).filter { (try? LanguageOrigin.read($0))?.source == path.path }
+    let derived = info.versionDetails.filter { $0.value.base == path.path }
+    let alert = NSAlert()
+    alert.messageText = "Переместить версию в Корзину?"
+    var detail = targets.map(\.lastPathComponent).joined(separator: "\n")
+    if !related.isEmpty || !derived.isEmpty {
+      detail += "\n\nСохранятся документы (\(related.count)) и связанные версии (\(derived.count)). Для повтора может потребоваться другой источник."
+    }
+    if transcript(file) == path { detail += "\nДля новых операций будет выбрана другая доступная версия, если она есть." }
+    alert.informativeText = detail
+    alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
+    alert.addButton(withTitle: "В Корзину").hasDestructiveAction = true
+    guard alert.runModal() == .alertSecondButtonReturn else { return false }
+    try validate()
+    for stamp in stamps { try stamp.validate() }
+    var trashed: NSURL?
+    try FileManager.default.trashItem(at: path, resultingItemURL: &trashed)
+    if paired {
+      do { try FileManager.default.trashItem(at: sidecar, resultingItemURL: nil) }
+      catch {
+        if let trashed { try FileManager.default.moveItem(at: trashed as URL, to: path) }
+        throw error
+      }
+    }
+    if job.resultURL == path { job.reset() }
+    texts[file.path]?.removeAll { item in targets.contains { $0.path == item } }
+    defaults.set(texts, forKey: "transcriptHistory")
+    if originalPath == path { originalPath = nil }
+    if normalizedPath == path { normalizedPath = nil }
+    if let index = clips.firstIndex(where: { $0.id == file }) { clips[index].done = transcript(file) != nil }
+    return true
   }
 }

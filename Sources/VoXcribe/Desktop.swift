@@ -73,7 +73,12 @@ extension NSToolbarItem.Identifier {
       }
       if session.showingSettings {
         makeFirstResponder(nil)
-        session.showingSettings = false
+        session.closeSettings()
+        return
+      }
+      if session.recordings.projectFocus, session.transcription.displayedURL == nil,
+         session.transcription.reply == nil, !session.recordings.showingLive {
+        session.recordings.projectFocus = false
         return
       }
       if session.recordings.multi && !session.recordings.merging && !session.recordings.deleting {
@@ -89,9 +94,9 @@ extension NSToolbarItem.Identifier {
 {
   private let state = Session()
   private let window = WorkspaceWindow(
-    contentRect: NSRect(x: 0, y: 0, width: 944, height: 578),
+    contentRect: NSRect(x: 0, y: 0, width: 1160, height: 780),
     styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-  private var expandedWidth: CGFloat = 944
+  private var expandedWidth: CGFloat = 1160
   private var item: NSStatusItem!
   private var host: NSHostingView<Widget>!
   private var subscriptions = Set<AnyCancellable>()
@@ -132,7 +137,7 @@ extension NSToolbarItem.Identifier {
     host.sizingOptions = []
     window.contentView = host
     window.contentMinSize = NSSize(width: 396, height: 480)
-    window.setContentSize(NSSize(width: 944, height: 578))
+    window.setContentSize(NSSize(width: 1160, height: 780))
     window.center()
     let saved = UserDefaults.standard.double(forKey: "libraryWidth")
     if saved >= Widget.breakpoint { expandedWidth = saved }
@@ -210,7 +215,7 @@ extension NSToolbarItem.Identifier {
     let file = section("Файл")
     file.autoenablesItems = false
     file.addItem(
-      withTitle: "Показать или скрыть записи", action: #selector(toggleLibrary), keyEquivalent: "l"
+      withTitle: "Показать или скрыть проекты", action: #selector(toggleLibrary), keyEquivalent: "l"
     )
     .target = self
     importCommand = file.addItem(
@@ -285,8 +290,8 @@ extension NSToolbarItem.Identifier {
       tool.action = #selector(choose)
     case .library:
       tool = NSToolbarItem(itemIdentifier: id)
-      tool.label = "Записи"
-      tool.toolTip = "Показать или скрыть записи (⌘L)"
+      tool.label = "Проекты"
+      tool.toolTip = "Показать или скрыть проекты (⌘L)"
       tool.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: tool.label)
       tool.visibilityPriority = .high
       tool.action = #selector(toggleLibrary)
@@ -340,6 +345,9 @@ extension NSToolbarItem.Identifier {
       small
       ? NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Импорт") : nil
   }
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    state.settingsEdits?.confirmDiscard() != false
+  }
   func windowWillClose(_ notification: Notification) {
     state.transcription.setup = nil
     state.showingSettings = false
@@ -349,8 +357,9 @@ extension NSToolbarItem.Identifier {
   func windowDidMove(_ notification: Notification) { persistFrame() }
   func applicationDidChangeScreenParameters(_ notification: Notification) { fitScreen() }
   private func expandLibrary() {
+    state.closeSettings()
+    guard !state.showingSettings else { return }
     state.transcription.setup = nil
-    state.showingSettings = false
     state.hideLibrary = false
     if window.frame.width < Widget.breakpoint { setWidth(expandedWidth) }
   }
@@ -431,7 +440,7 @@ extension NSToolbarItem.Identifier {
       return
     }
     if state.showingSettings {
-      state.showingSettings = false
+      state.closeSettings()
     } else {
       openSettings()
     }
@@ -507,6 +516,7 @@ extension NSToolbarItem.Identifier {
       return .terminateCancel
     }
     if state.busy || state.transcription.phase == .preparing { return .terminateCancel }
+    guard state.settingsEdits?.confirmDiscard() != false else { return .terminateCancel }
     if state.transcription.hasUnsavedEdits {
       let alert = NSAlert()
       alert.messageText = "Есть несохранённые правки расшифровки"

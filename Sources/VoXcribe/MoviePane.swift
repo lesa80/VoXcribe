@@ -37,7 +37,7 @@ struct MovieStatus: View {
   }
 }
 
-private struct MovieScreen: NSViewRepresentable {
+struct MovieScreen: NSViewRepresentable {
   let player: AVPlayer
   final class Screen: NSView {
     let video = AVPlayerLayer()
@@ -82,56 +82,70 @@ struct MoviePane: View {
       let short = area.size.height < 490
       VStack(spacing: short ? 5 : 10) {
         if let project = editor.project {
-          HStack(spacing: 8) {
-            let layouts = Picker("Компоновка", selection: $editor.selection.layout) {
-              ForEach(MovieLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.labelsHidden()
-            if narrow {
-              layouts.pickerStyle(.menu).frame(maxWidth: 210)
+          let wide = area.size.width >= 930
+          let inspectorWidth = min(398, max(332, area.size.width * 0.31))
+          if wide {
+            HStack(alignment: .top, spacing: 18) {
+              VStack(alignment: .leading, spacing: 9) {
+                preview(project, viewWidth: area.size.width - inspectorWidth - 37,
+                        heightAvailable: area.size.height, wide: true)
+                Text("Источники видео").font(.headline)
+                sources(project, narrow: true)
+              }
+              Divider()
+              VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                  Text("Оформление").font(.title3.bold())
+                  Spacer()
+                  captions
+                }
+                MovieAppearance(editor: editor, narrow: true)
+              }.frame(width: inspectorWidth)
+            }
+          } else {
+            preview(project, viewWidth: area.size.width, heightAvailable: area.size.height, wide: false)
+            HStack(spacing: 8) {
+              Picker("Панель видео", selection: $editor.appearance) {
+                Text("Источники").tag(false)
+                Text("Оформление").tag(true)
+              }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 250)
+              Spacer(minLength: 0)
+              captions
+              if !narrow {
+                let count = editor.presentation.extraTracks.count + 1
+                Text("Аудио · \(count)" + (editor.style.subtitles == .off ? "" : "  ·  " + editor.style.subtitles.rawValue))
+                  .font(.callout).foregroundStyle(.secondary)
+              }
+            }
+            if editor.appearance {
+              MovieAppearance(editor: editor, narrow: narrow)
             } else {
-              layouts.pickerStyle(.segmented).frame(width: 460)
+              sources(project, narrow: narrow)
             }
-            Spacer(minLength: 0)
-            Button { editor.choosingSound.toggle() } label: {
-              Label(soundTitle(project, narrow: narrow), systemImage: "speaker.wave.2")
-            }.actionStyle().fixedSize().help("Выбрать звук для видео").popover(isPresented: $editor.choosingSound) {
-              MovieSound(editor: editor, project: project)
-            }
-          }.controlSize(narrow ? .small : .regular)
-          let height = min(area.size.width * 9 / 16, max(80, min(area.size.height * 0.48,
-            area.size.height - (short ? 230 : 292))))
-          ZStack {
-            Color(red: 0.08, green: 0.11, blue: 0.17)
-            if editor.movie != nil {
-              MovieScreen(player: editor.playback.player)
-            } else if editor.loading {
-              ProgressView().controlSize(.small).colorScheme(.dark)
-            } else if let problem = editor.problem {
-              Text(problem).font(.callout).foregroundStyle(.white).padding(10)
-                .multilineTextAlignment(.center).help(problem)
-            }
-          }.frame(width: height * 16 / 9, height: height)
-            .clipShape(RoundedRectangle(cornerRadius: short ? 8 : 13))
-          MovieTransport(player: editor.playback, duration: project.media.duration,
-            gaps: editor.timeline?.gaps ?? [], ready: editor.movie != nil, narrow: narrow)
+          }
           Divider()
-          sources(project, narrow: narrow)
-          Divider()
-          HStack(spacing: 6) {
-            Picker("Разрешение", selection: $editor.selection.height) {
-              Text("1080p").tag(1080)
-              Text("720p").tag(720)
-            }.labelsHidden().frame(width: 92)
-            Picker("Частота кадров", selection: $editor.selection.fps) {
-              ForEach([5, 15, 30], id: \.self) { Text("\($0) кадр/с").tag($0) }
-            }.labelsHidden().frame(width: 100)
-            Spacer(minLength: 0)
-            Button("Сохранить MP4…") {
-              guard let movie = editor.movie else { return }
-              editor.playback.pause()
-              job.save(movie, original: editor.url, hasEdits: files.hasAudioEdits(editor.url))
-            }.actionStyle(.blue).fixedSize()
-              .disabled(editor.movie == nil || job.busy || editor.loading)
+          let layout = area.size.width < 480 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(spacing: 6))
+          layout {
+            HStack(spacing: 6) {
+              Picker("Разрешение", selection: $editor.selection.height) {
+                Text("1080p").tag(1080)
+                Text("720p").tag(720)
+              }.labelsHidden().frame(width: 92)
+              Picker("Частота кадров", selection: $editor.selection.fps) {
+                ForEach([5, 15, 30], id: \.self) { Text("\($0) кадр/с").tag($0) }
+              }.labelsHidden().frame(width: 100)
+            }
+            HStack(spacing: 6) {
+              MovieCompressionButton(editor: editor, duration: project.media.duration)
+              Spacer(minLength: 0)
+              Button("Сохранить MP4…") {
+                guard let movie = editor.snapshot() else { return }
+                editor.playback.pause()
+                job.save(movie, original: editor.url, hasEdits: files.hasAudioEdits(editor.url))
+              }.actionStyle(.blue).fixedSize()
+                .disabled(!editor.ready || job.busy || editor.loading)
+            }
           }.controlSize(short ? .regular : .large)
         } else if editor.loading {
           ProgressView("Читаем фрагменты…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -146,6 +160,62 @@ struct MoviePane: View {
     }
     .task { await editor.load() }
     .onDisappear { editor.playback.pause() }
+  }
+
+  @ViewBuilder private var captions: some View {
+    if editor.style.subtitles == .embedded || editor.style.subtitles == .srt {
+      Button { editor.showCC.toggle() } label: {
+        Image(systemName: editor.showCC ? "captions.bubble.fill" : "captions.bubble")
+          .foregroundStyle(editor.showCC ? Color.accentColor : .primary)
+      }.actionStyle(icon: true).help("Показать или скрыть субтитры в предпросмотре")
+        .accessibilityLabel("Субтитры в предпросмотре")
+    }
+  }
+
+  @ViewBuilder private func preview(_ project: MovieProject, viewWidth: CGFloat, heightAvailable: CGFloat, wide: Bool) -> some View {
+    let narrow = viewWidth < 675
+    let short = heightAvailable < 490
+    HStack(spacing: 8) {
+      let layouts = Picker("Компоновка", selection: $editor.selection.layout) {
+        ForEach(MovieLayout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+      }.labelsHidden()
+      if narrow {
+        layouts.pickerStyle(.menu).frame(maxWidth: 210)
+      } else {
+        layouts.pickerStyle(.segmented).frame(width: 460)
+      }
+      Spacer(minLength: 0)
+      Button { editor.choosingSound.toggle() } label: {
+        Label(soundTitle(project, narrow: narrow), systemImage: "speaker.wave.2")
+      }.actionStyle().fixedSize().help("Выбрать звук для видео").popover(isPresented: $editor.choosingSound) {
+        MovieSound(editor: editor, project: project)
+      }
+    }.controlSize(narrow ? .small : .regular)
+    let reserve: CGFloat = wide ? (short ? 234 : 305) : editor.appearance ? (short ? 305 : 445) : (short ? 262 : 324)
+    let height = min(viewWidth * 9 / 16, max(100, min(heightAvailable * (wide ? 0.56 : 0.48),
+      heightAvailable - reserve)))
+    ZStack {
+      Color(red: 0.08, green: 0.11, blue: 0.17)
+      if editor.movie != nil {
+        let rect = editor.style.videoRect(in: CGSize(width: height * 16 / 9, height: height))
+        MovieScreen(player: editor.playback.player)
+          .frame(width: rect.width, height: rect.height)
+          .position(x: rect.midX, y: rect.midY)
+        if editor.style.draws || editor.showCC {
+          MovieOverlayPreview(player: editor.playback, editor: editor)
+        }
+      } else if editor.loading {
+        ProgressView().controlSize(.small).colorScheme(.dark)
+      } else if let problem = editor.problem {
+        Text(problem).font(.callout).foregroundStyle(.white).padding(10)
+          .multilineTextAlignment(.center).help(problem)
+      }
+    }.frame(width: height * 16 / 9, height: height)
+      .clipShape(RoundedRectangle(cornerRadius: short ? 8 : 13))
+      .frame(maxWidth: .infinity)
+    MovieTransport(player: editor.playback, duration: project.media.duration,
+      gaps: editor.timeline?.gaps ?? [], ready: editor.movie != nil, narrow: narrow)
+    Divider()
   }
 
   private func soundTitle(_ project: MovieProject, narrow: Bool) -> String {
@@ -349,6 +419,119 @@ private struct MovieStrip: View {
   }
 }
 
+private func movieRate(_ kbps: Int) -> String {
+  String(format: "%.1f", Double(kbps) / 1000).replacingOccurrences(of: ".", with: ",") + " Мбит/с"
+}
+
+private struct MovieCompressionButton: View {
+  @ObservedObject var editor: MovieEditor
+  let duration: Double
+
+  var body: some View {
+    let options = editor.style.encoding
+    let choice = editor.selection
+    let kbps = options.videoKbps(height: choice.height, fps: choice.fps)
+    let tracks = 1 + editor.presentation.extraTracks.count
+    let size = "≈ " + bytesText(options.estimatedBytes(duration: duration, height: choice.height,
+      fps: choice.fps, audioTracks: tracks))
+    let summary = options.codec.rawValue + " · " + movieRate(kbps)
+    Button { editor.choosingCompression.toggle() } label: {
+      HStack(spacing: 7) {
+        Image(systemName: "slider.horizontal.3")
+        ViewThatFits(in: .horizontal) {
+          Text("Сжатие · \(summary) · \(size)").fixedSize()
+          Text("Сжатие · \(size)").fixedSize()
+          Text(size).fixedSize()
+          Text("Сжатие").fixedSize()
+        }
+      }
+    }.actionStyle().help("Настроить сжатие · " + summary + " · " + size)
+      .accessibilityLabel("Настройки сжатия MP4, " + summary + ", " + size)
+      .popover(isPresented: $editor.choosingCompression) {
+        MovieCompression(editor: editor, duration: duration)
+      }
+  }
+}
+
+private struct MovieCompression: View {
+  @ObservedObject var editor: MovieEditor
+  let duration: Double
+
+  var body: some View {
+    let options = editor.style.encoding
+    let choice = editor.selection
+    let rate = options.videoKbps(height: choice.height, fps: choice.fps)
+    let tracks = 1 + editor.presentation.extraTracks.count
+    let estimate = options.estimatedBytes(duration: duration, height: choice.height, fps: choice.fps,
+      audioTracks: tracks)
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text("Сжатие MP4").font(.headline)
+        Spacer()
+        Text("≈ " + bytesText(estimate)).font(.headline).monospacedDigit().foregroundStyle(Color.accentColor)
+      }
+      Picker("Кодек", selection: $editor.style.encoding.codec) {
+        ForEach(MovieEncoding.Codec.allCases, id: \.self) { codec in
+          Text(codec.rawValue).tag(codec)
+        }
+      }.pickerStyle(.segmented)
+      Text(options.codec == .h264 ? "Для большинства устройств и браузеров." :
+        "Для плееров с поддержкой H.265. В готовых режимах битрейт ниже.")
+        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Divider()
+      Picker("Качество", selection: Binding(get: { options.preset }, set: { preset in
+        if preset == .manual { editor.style.encoding.manualKbps = rate }
+        editor.style.encoding.preset = preset
+      })) {
+        ForEach(MovieEncoding.Preset.allCases, id: \.self) { preset in
+          Text(preset.rawValue).tag(preset)
+        }
+      }
+      VStack(spacing: 4) {
+        HStack {
+          Text("Битрейт видео")
+          Spacer()
+          Text(movieRate(rate)).monospacedDigit()
+          Stepper("Битрейт видео", value: Binding(get: { rate }, set: setRate),
+            in: MovieEncoding.manualRange, step: 100).labelsHidden().controlSize(.small)
+        }
+        let limits = MovieEncoding.manualRange
+        Slider(value: Binding(get: { Double(rate) }, set: { setRate(Int(($0 / 100).rounded()) * 100) }),
+          in: Double(limits.lowerBound)...Double(limits.upperBound))
+          .accessibilityLabel("Битрейт видео").accessibilityValue(movieRate(rate))
+        HStack {
+          Text("Меньше файл")
+          Spacer()
+          Text("Больше деталей")
+        }.font(.caption).foregroundStyle(.secondary)
+      }
+      Divider()
+      Picker("Звук AAC", selection: $editor.style.encoding.audioKbps) {
+        ForEach([64, 96, 128], id: \.self) { value in
+          Text("\(value) кбит/с").tag(value)
+        }
+      }
+      Text("Аудиодорожек в MP4 — \(tracks). Битрейт указан для каждой.").font(.caption).foregroundStyle(.secondary)
+      Divider()
+      Text("Оценка для \(choice.height)p при \(choice.fps) кадр/с. Размер зависит от движения и детализации изображения.")
+        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      HStack {
+        Button("Сбросить") { editor.style.encoding = MovieEncoding() }
+          .buttonStyle(.link).disabled(options == MovieEncoding())
+        Spacer()
+        Button("Готово") { editor.choosingCompression = false }.actionStyle(.blue)
+      }
+    }.frame(width: 320).padding(16).controlSize(.regular)
+  }
+
+  private func setRate(_ kbps: Int) {
+    var options = editor.style.encoding
+    options.manualKbps = kbps
+    options.preset = .manual
+    editor.style.encoding = options
+  }
+}
+
 private struct MovieSound: View {
   @ObservedObject var editor: MovieEditor
   let project: MovieProject
@@ -379,5 +562,251 @@ private struct MovieSound: View {
           .font(.callout).foregroundStyle(.secondary)
       }
     }.frame(width: 248, alignment: .leading).padding(16)
+  }
+}
+
+private struct MovieOverlayPreview: View {
+  @ViewState private var titleOrigin: CGPoint?
+  @ObservedObject var player: MoviePlayer
+  @ObservedObject var editor: MovieEditor
+
+  var body: some View {
+    GeometryReader { box in
+      let content = editor.presentation
+      if let frame = content.preview(at: player.seconds, cc: editor.showCC) {
+        Image(decorative: frame.image, scale: 1).resizable().contentShape(Rectangle())
+          .gesture(DragGesture(minimumDistance: 1).onChanged { drag in
+            guard !content.style.sideChat, let bounds = frame.bounds else { return }
+            let origin = editor.dragOrigin ?? editor.style.position
+            editor.dragOrigin = origin
+            let x = origin.x + drag.translation.width / max(1, box.size.width * (1200 / 1280 - bounds.width))
+            let y = origin.y + drag.translation.height / max(1, box.size.height * (660 / 720 - bounds.height))
+            editor.style.position = CGPoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
+          }.onEnded { _ in editor.dragOrigin = nil })
+        if content.style.title.enabled, let heading = content.heading {
+          let layout = heading.layout(content.style)
+          let rect = layout.bounds
+          Color.clear.frame(width: rect.width * box.size.width, height: rect.height * box.size.height)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { drag in
+              let origin = titleOrigin ?? editor.style.title.position
+              titleOrigin = origin
+              let x = origin.x + drag.translation.width / max(1, box.size.width * layout.travel.width)
+              let y = origin.y + drag.translation.height / max(1, box.size.height * layout.travel.height)
+              editor.style.title.position = CGPoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
+            }.onEnded { _ in titleOrigin = nil })
+            .position(x: rect.midX * box.size.width, y: rect.midY * box.size.height)
+        }
+      }
+    }
+  }
+}
+
+private struct MovieAppearance: View {
+  @ObservedObject var editor: MovieEditor
+  let narrow: Bool
+  private var style: MovieStyle { editor.style }
+
+  var body: some View {
+    ScrollView {
+      let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+        : AnyLayout(HStackLayout(alignment: .top, spacing: 22))
+      layout {
+        VStack(alignment: .leading, spacing: 11) {
+          HStack {
+            Label("В кадре", systemImage: "square.2.layers.3d").font(.headline)
+            Spacer()
+            if let moment = editor.exampleTime {
+              Button("К первой реплике") {
+                editor.playback.seek(moment)
+              }.buttonStyle(.link).controlSize(.small).disabled(!editor.ready)
+            }
+          }
+          Picker("В кадре", selection: Binding(get: { style.overlay }, set: { mode in
+            guard mode != .chat || editor.canUseText else { return }
+            editor.style.overlay = mode
+            if mode == .chat {
+              if style.subtitles == .burned { editor.style.subtitles = .off }
+              editor.showCC = false
+            }
+          })) {
+            ForEach(MovieStyle.Overlay.allCases, id: \.self) { option in
+              Text(option.rawValue).tag(option).disabled(option == .chat && !editor.canUseText)
+            }
+          }.pickerStyle(.segmented).labelsHidden()
+          if style.overlay == .chat {
+            Picker("Расположение чата", selection: $editor.style.chatPlacement) {
+              ForEach(MovieStyle.ChatPlacement.allCases, id: \.self) { placement in
+                Text(placement.rawValue).tag(placement)
+              }
+            }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
+          }
+          if style.overlay != .off {
+            let wave = Toggle("Волна голоса", isOn: $editor.style.wave).toggleStyle(.switch).controlSize(.small)
+            if style.sideChat {
+              HStack(spacing: 16) {
+                wave.frame(maxWidth: .infinity, alignment: .leading)
+                adjustment("Ширина чата", value: $editor.style.chatWidth, range: MovieStyle.chatWidthRange)
+                  .help("Доля ширины кадра, которую занимает чат")
+              }
+              VStack(spacing: 3) {
+                adjustment("Перекрытие видео", value: $editor.style.chatOverlap, range: 0...1)
+                  .help("Какая часть ширины чата располагается поверх видео. Пропорции изображения сохраняются.")
+                HStack {
+                  Text("Рядом с видео")
+                  Spacer()
+                  Text("Поверх видео")
+                }.font(.caption).foregroundStyle(.secondary)
+              }
+            } else {
+              HStack(spacing: 12) {
+                anchors($editor.style.position).help("Можно перетащить блок на видео")
+                VStack(alignment: .leading, spacing: 6) {
+                  wave
+                  if style.overlay == .chat {
+                    Stepper("После реплики · \(style.holdSeconds) с", value: $editor.style.holdSeconds, in: 0...30)
+                      .monospacedDigit().controlSize(.small)
+                      .help("Сколько секунд показывать текст после окончания реплики. На видео видно до трёх реплик.")
+                  } else {
+                    Text("Положение можно менять прямо на видео.").font(.caption).foregroundStyle(.secondary)
+                  }
+                }
+              }
+            }
+            HStack(alignment: .bottom, spacing: 16) {
+              adjustment("Прозрачность фона", value: $editor.style.transparency, range: 0...1)
+              adjustment("Масштаб", value: $editor.style.scale, range: MovieStyle.scaleRange)
+            }
+            if editor.analyzing {
+              HStack { ProgressView().controlSize(.small); Text("Анализируем голоса…") }
+            }
+            if let issue = editor.audioIssue { Text(issue).foregroundStyle(.red) }
+            else if style.overlay == .speakers && !editor.analyzing && editor.exampleTime == nil {
+              Text("В выбранных дорожках нет активного звука.").foregroundStyle(.orange)
+            }
+            if style.overlay == .speakers {
+              Text("Плашки появляются, когда на дорожках есть звук.")
+                .font(.callout).foregroundStyle(.secondary)
+            }
+          } else {
+            Text("Плашки и чат становятся частью изображения.").font(.callout).foregroundStyle(.secondary)
+          }
+          Divider()
+          Toggle(isOn: $editor.style.title.enabled) {
+            Label("Название и дата", systemImage: "text.rectangle")
+              .font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+          }.toggleStyle(.switch)
+          if style.title.enabled, let heading = editor.project?.heading {
+            VStack(alignment: .leading, spacing: 3) {
+              Text(heading.name).lineLimit(2).help(heading.name)
+              Text(heading.date).foregroundStyle(.secondary)
+            }.font(.callout)
+            HStack(spacing: 14) {
+              anchors($editor.style.title.position).accessibilityLabel("Положение названия и даты")
+              adjustment("Прозрачность", value: $editor.style.title.transparency, range: 0...1)
+            }
+            Text("Плашку можно перетащить прямо на видео.").font(.caption).foregroundStyle(.secondary)
+          }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+        if narrow { Divider() }
+        VStack(alignment: .leading, spacing: 10) {
+          Label("Субтитры", systemImage: "captions.bubble").font(.headline)
+          if !editor.versions.isEmpty || editor.pinnedText != nil {
+            Menu {
+              Button("Как в чате") { editor.chooseVersion(nil) }
+              Divider()
+              ForEach(editor.versions,id:\.self) { url in
+                Button { editor.chooseVersion(url) } label: {
+                  if url == editor.pinnedText { Label(url.lastPathComponent,systemImage:"checkmark") }
+                  else { Text(url.lastPathComponent) }
+                }
+              }
+            } label: {
+              Text("Версия · " + (editor.pinnedText?.lastPathComponent ?? "Как в чате")).lineLimit(1).truncationMode(.middle)
+            }.help("Текст для чата и субтитров в этом видео")
+          }
+          if editor.canUseText {
+            if style.overlay == .chat || style.subtitles == .burned {
+              Picker("Подсветка",selection:Binding(get:{style.highlight ?? "Слово"}, set:{editor.style.highlight = $0})) {
+                ForEach(["Выкл.","Фраза","Слово"],id:\.self) { Text($0) }
+              }
+              if !editor.captions.lines.contains(where: { !$0.words.isEmpty }) {
+                Text("Без меток слов выделяется фраза.").font(.caption).foregroundStyle(.secondary)
+              }
+            }
+            Picker("Субтитры", selection: Binding(get: { style.subtitles }, set: { format in
+              editor.style.subtitles = format
+              editor.showCC = style.overlay != .chat && (format == .embedded || format == .srt)
+            })) {
+              ForEach(MovieStyle.Subtitles.allCases, id: \.self) { option in
+                if option != .burned || style.overlay != .chat {
+                  Text(option.rawValue).tag(option)
+                }
+              }
+            }.labelsHidden().frame(maxWidth: .infinity, alignment: .leading)
+            if style.subtitles != .off {
+              Toggle("Имена в субтитрах", isOn: $editor.style.names)
+              Text(style.subtitles == .burned ? "Текст всегда виден в кадре." :
+                style.subtitles == .srt ? "Отдельный файл рядом с MP4." : "Отключаемая текстовая дорожка в MP4.")
+                .font(.callout).foregroundStyle(.secondary)
+            }
+            if let file = editor.transcript {
+              Text("Сохранённая версия · \(file.lastPathComponent)").lineLimit(2)
+                .truncationMode(.middle).font(.caption).foregroundStyle(.secondary).help(file.path)
+            }
+          } else {
+            Text(editor.textIssue ?? (editor.selection.sound == .backup ?
+              "Для чата и субтитров выберите голоса вместо резерва." :
+              "Для чата и субтитров нужна сохранённая расшифровка выбранных голосов с метками времени."))
+              .foregroundStyle(.secondary).font(.callout)
+          }
+          Divider()
+          Label("Звук в MP4", systemImage: "speaker.wave.2").font(.headline)
+          Toggle("Отдельные дорожки", isOn: Binding(
+            get: { editor.canSeparate && style.separate },
+            set: { editor.style.separate = $0 }
+          ))
+            .toggleStyle(.switch).controlSize(.small).disabled(!editor.canSeparate)
+          Text(!editor.canSeparate ? "Выберите минимум два голоса." :
+            style.separate ? "Общий микс по умолчанию и по дорожке на каждый выбранный голос." :
+            "Одна дорожка с общим миксом.")
+            .font(.callout).foregroundStyle(.secondary)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+      }.padding(.vertical, 5).padding(.horizontal, 4)
+    }
+  }
+
+  private func anchors(_ position: Binding<CGPoint>) -> some View {
+    Grid(horizontalSpacing: 2, verticalSpacing: 2) {
+      ForEach(0..<3) { row in
+        GridRow {
+          ForEach(0..<3) { col in
+            let point = CGPoint(x: Double(col) / 2, y: Double(row) / 2)
+            let selected = position.wrappedValue == point
+            Button { position.wrappedValue = point } label: {
+              Circle().fill(selected ? Color.accentColor : Color.secondary.opacity(0.42))
+                .frame(width: selected ? 11 : 7, height: selected ? 11 : 7)
+                .frame(width: 25, height: 18).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+              .accessibilityLabel(["Слева", "По центру", "Справа"][col] + " " + ["вверху", "посередине", "внизу"][row])
+              .accessibilityAddTraits(selected ? .isSelected : [])
+          }
+        }
+      }
+    }.padding(4).background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+  }
+
+  private func adjustment(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+    VStack(spacing: 2) {
+      HStack {
+        Text(title)
+        Spacer()
+        Text("\(Int((value.wrappedValue * 100).rounded())) %").monospacedDigit().foregroundStyle(.secondary)
+      }
+      Slider(value: Binding(get: { value.wrappedValue }, set: {
+        value.wrappedValue = ($0 * 100).rounded() / 100
+      }), in: range).controlSize(.small).accessibilityLabel(title)
+        .accessibilityValue("\(Int((value.wrappedValue * 100).rounded())) %")
+    }
   }
 }

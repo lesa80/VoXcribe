@@ -18,6 +18,22 @@ enum TranscriptTest {
     for review in [false,true] {
       let doc = TranscriptDocument(archive: loaded, text: edited, labels: names, review: review)
       precondition(doc.rows.count == 2 && doc.cues.count == 3)
+      var export = TranscriptExport(format: .plain)
+      let plain = try export.render(doc, labels: names)
+      precondition(plain.contains("пятницу") && !plain.contains("среду") && !plain.contains("Анна"))
+      export.format = .markdown
+      export.tracks = true
+      let md = try export.render(doc, labels: ["Микрофон","Система"], limit: 1)
+      precondition(md.contains("Анна · Микрофон") && !md.contains("Хорошо"))
+      export.format = .srt
+      export.people = false
+      export.tracks = false
+      export.times = false
+      let srt = try export.render(doc, labels: names)
+      precondition(srt.hasPrefix("1\n00:00:01,000 --> 00:00:05,000\n") && !srt.contains("Анна"))
+      export.format = .vtt
+      let vtt = try export.render(doc, labels: names)
+      precondition(vtt.hasPrefix("WEBVTT\n\n00:00:01.000 --> 00:00:05.000"))
       precondition(doc.active(at: 0).isEmpty && doc.active(at: 2).isEmpty && doc.active(at: 5).isEmpty)
       precondition(doc.active(at: 4.2).count == 2 && doc.active(at: 4.5).count == 1)
       let hit = doc.active(at: 4.2).first { $0.row == 0 }!
@@ -44,6 +60,31 @@ enum TranscriptTest {
     let one = String(edited.prefix { $0 != "\n" })
     let removed = TranscriptDocument(archive: loaded, text: one, labels: names, review: true)
     precondition(removed.rows.last?.removed == true && removed.active(at: 3.5).count == 1)
+    precondition(removed.voices[1].turns.isEmpty)
+    let voices = TranscriptArchive(engine: "test", duration: 15, segments: [
+      Chunk(time: 0, end: 1, track: 0, label: names[0], text: "Начало"),
+      Chunk(time: 2, end: 3, track: 1, label: names[1], text: "Один"),
+      Chunk(time: 4, end: 6, track: 0, label: names[0], text: "Два"),
+      Chunk(time: 4, end: 5, track: 1, label: names[1], text: "Перебивает"),
+      Chunk(time: 8, end: 9, track: 0, label: names[0], text: "Конец")
+    ])
+    let voicesDoc = TranscriptDocument(archive: voices, text: voices.original, labels: names, review: false)
+    let first = voicesDoc.voices[0]
+    precondition(first.neighbors(at: nil).next?.start == 0)
+    precondition(first.neighbors(at: 0).previous == nil && first.neighbors(at: 0).next?.start == 4)
+    precondition(first.neighbors(at: 4.5).previous?.start == 0 && first.neighbors(at: 4.5).next?.start == 8)
+    precondition(first.neighbors(at: 7).previous?.start == 4 && first.neighbors(at: 9).next == nil)
+    precondition(voicesDoc.voices[1].neighbors(at: 4).active?.row != first.neighbors(at: 4).active?.row)
+    precondition(initial.voices[0].turns.count == 1)
+    // A millisecond-rounded text stamp may be just before the first actual sample.
+    let precise = TranscriptArchive(engine: "test", duration: 5, segments: [
+      Chunk(time: 1.0004, end: 2, track: 0, label: names[0], text: "Точно"),
+      Chunk(time: 1.0002, end: 2, track: 1, label: names[1], text: "Вместе")
+    ])
+    let overlaps = TranscriptDocument(archive: precise, text: precise.original, labels: names, review: false)
+    let turn = overlaps.voices[0].neighbors(at: nil).next!
+    precondition(turn.start == 1.0004 && overlaps.active(at: turn.start).contains { $0.row == turn.row })
+    precondition(overlaps.voices[0].neighbors(at: turn.start).next == nil)
     let old = "Введение\n[00:00:10] Анна — Да\n[00:00:15] Илья — Нет"
     let fallback = TranscriptArchive(engine: "txt", duration: 20, segments: [], original: old)
     let legacy = TranscriptDocument(archive: fallback, text: old, labels: names, review: false)

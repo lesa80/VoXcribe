@@ -5,28 +5,19 @@ struct TranscriptActions: View {
   @ObservedObject var job: Transcription
   let media: Media
   let width: CGFloat
-  private var editing: Bool { !job.chat && !job.review }
+  var inspector = false
   private var needsSave: Bool { job.modified || job.resultURL == nil }
 
   var body: some View {
     VStack(spacing: 9) {
+      if !inspector && job.resultURL != nil { LanguageVersions(job:job,media:media) }
       HStack(spacing: width < 410 ? 5 : 7) {
         if job.reply != nil {
           Button { job.files.playhead.focus.jump += 1 } label: {
             Label("К реплике", systemImage: "scope")
           }.actionStyle().help("Вернуться к редактируемой реплике")
-        } else {
-          Button {
-            if job.chat { job.editVisibleReply() }
-            else if editing { job.chat = true }
-            else { job.review = false }
-          } label: {
-            Label(editing ? "В чат" : "Править", systemImage: editing ? "bubble.left" : "pencil")
-          }.actionStyle(needsSave ? nil : .accentColor).fixedSize()
-            .help(job.chat ? "Править звучащую или первую видимую реплику" :
-              (editing ? "Вернуться в чат с текущими правками" : "Изменить текст расшифровки"))
         }
-        if job.resultURL != nil {
+        if !inspector && job.resultURL != nil {
           Button { job.open(media.url) } label: {
             if width < 410 { Text("Распознать заново…") }
             else { Label("Распознать заново…", systemImage: "arrow.triangle.2.circlepath") }
@@ -70,7 +61,7 @@ struct TranscriptActions: View {
   }
 }
 
-private struct ChangesPanel: View {
+struct ChangesPanel: View {
   @ObservedObject var job: Transcription
   let width: CGFloat
   private var needsSave: Bool { job.modified || job.resultURL == nil }

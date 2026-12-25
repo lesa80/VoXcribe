@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension SpeechModel {
-  fileprivate var purpose: String {
+  var purpose: String {
     switch self {
     case .giga: return "Распознаёт русскую речь и проверяет слова при автозаписи."
     case .vad: return "Находит голос для автозаписи. Требуется GigaAM-v4."
@@ -145,7 +145,7 @@ struct WelcomeView: View {
                 }
               }
             }.padding(.horizontal, small ? 14 : 18).settingsPanel()
-            Text("Управление моделями доступно в разделе «Настройки» → «Транскрибация».")
+            Text("Управление моделями доступно в разделе «Настройки» → «Расшифровка».")
               .font(.callout).foregroundStyle(.secondary).fixedSize(
                 horizontal: false, vertical: true)
           }

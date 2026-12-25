@@ -402,6 +402,10 @@ final class Recorder {
     let now = seconds
     try queue.sync { try segments?.startManual(at: now) }
   }
+  func setSpeechTriggers(_ ids: Set<Int>) {
+    let now = seconds
+    queue.sync { segments?.setTriggers(ids, at: now) }
+  }
   func setSpeechDetection(_ enabled: Bool) -> Bool {
     let now = seconds
     return queue.sync { segments?.setDetection(enabled, at: now) ?? false }

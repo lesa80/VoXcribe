@@ -1,35 +1,41 @@
 import CoreGraphics
 
-/// Sizes refer to the available window content, excluding the macOS toolbar.
 struct WorkspaceLayout: Equatable {
-  enum Mode { case compact, pair, stacked, triple }
+  static let projectInset: CGFloat = 22
   static let pairWidth: CGFloat = 842
-  let allowsChoice: Bool
-  let mode: Mode
-  let captureWidth: CGFloat
-  let libraryWidth: CGFloat
-  var persistentDetail: Bool { mode == .triple || mode == .stacked }
+  static func voiceWidth(_ width: CGFloat, preferred: CGFloat = 0) -> CGFloat? {
+    guard width >= 630 else { return nil }
+    return min(width - 424, 350, max(205, preferred > 0 ? preferred : min(280, (width * 0.30).rounded())))
+  }
+  static func menuWidth(_ width: CGFloat, preferred: CGFloat = 0) -> CGFloat? {
+    guard width >= 640 else { return nil }
+    return min(width - 424, 330, max(210, preferred > 0 ? preferred : min(270, (width * 0.22).rounded())))
+  }
+  let sidebar: CGFloat
+  let compact: Bool
+  init(size: CGSize, compact: Bool) {
+    self.compact = compact || size.width < Self.pairWidth
+    sidebar = self.compact ? size.width : min(414, max(314, (size.width * 0.30).rounded()))
+  }
+}
 
-  init(size: CGSize, compact: Bool, stackWhenWide: Bool = false) {
-    let w = size.width
-    let h = size.height
-    allowsChoice = !compact && w >= 1320 && h >= 760
-    if compact || w < Self.pairWidth {
-      mode = .compact
-      captureWidth = w
-      libraryWidth = 0
-    } else if w >= 1320 && !(allowsChoice && stackWhenWide) {
-      mode = .triple
-      captureWidth = min(424, max(354, (w * 0.252).rounded()))
-      libraryWidth = min(448, max(366, (w * 0.258).rounded()))
-    } else if h >= 760 {
-      mode = .stacked
-      captureWidth = min(444, max(368, (w * 0.388).rounded()))
-      libraryWidth = captureWidth
-    } else {
-      mode = .pair
-      captureWidth = max(398, min(446, (w * 426 / 944).rounded()))
-      libraryWidth = w - captureWidth
+enum ProjectSection: String, CaseIterable, Identifiable {
+  case chat = "Транскрипция", audio = "Аудио", video = "Видео"
+  case transcript = "Оригинальная", normalized = "Нормализованная", documents = "Документы"
+  static func resolve(_ selected: Self?, in available: [Self]) -> Self {
+    if let selected, available.contains(selected) { return selected }
+    return available.contains(.chat) ? .chat : .audio
+  }
+
+  var id: Self { self }
+  var symbol: String {
+    switch self {
+    case .chat: "bubble.left.and.bubble.right"
+    case .audio: "waveform"
+    case .video: "video"
+    case .transcript: "text.bubble"
+    case .normalized: "sparkles"
+    case .documents: "doc.on.doc"
     }
   }
 }

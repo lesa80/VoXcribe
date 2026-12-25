@@ -80,6 +80,23 @@ final class AutoSegments {
   private var sequence = 0
   private var checking: Int?
   private var detecting = true
+  // Capture and pre-roll always include all connected tracks. Only selected sources
+  // may start a clip or extend the silence deadline.
+  private var triggers: Set<Int> = [0, 1]
+  private var armedAt = [0.0, 0.0]
+
+  func setTriggers(_ ids: Set<Int>, at time: Double) {
+    guard ids != triggers else { return }
+    for id in triggers.symmetricDifference(ids) {
+      activity[id] = -100
+      armedAt[id] = time
+    }
+    triggers = ids
+    // Invalidate any mixed probe already being verified, and retry retained sources.
+    checking = nil
+    checkedThrough = max(0, checkedThrough - 1.5)
+  }
+
   private var clip: AudioClip?
   private var tracks = [Int: PCMTrack]()
   private var start = 0.0
@@ -143,7 +160,7 @@ final class AutoSegments {
     guard detecting else { return }
     if id == 0 { floor.observe(rms: rms, seconds: packet.duration) }
     let threshold: Float = id == 0 ? floor.trigger : 0.0007
-    if rms >= threshold { activity[id] = packet.end }
+    if triggers.contains(id), time >= armedAt[id], rms >= threshold { activity[id] = packet.end }
     buffer.append(packet)
     if let first = buffer.first, first.end < packet.end - 9 { prune(at: packet.end) }
   }
@@ -159,11 +176,11 @@ final class AutoSegments {
     guard detecting, checking == nil, time - checkedThrough >= 1.5 else { return nil }
     let from = max(0, time - 2.75)
     var active = [Int: Double]()
-    for id in 0...1 where activity[id] > max(from, checkedThrough - 0.35) {
+    for id in triggers where activity[id] > max(from, checkedThrough - 0.35) {
       active[id] = min(time, activity[id])
     }
     guard !active.isEmpty else { return nil }
-    let blocks = buffer.filter { $0.end > from && active[$0.id] != nil }
+    let blocks = buffer.filter { $0.end > from && active[$0.id] != nil && $0.time >= armedAt[$0.id] }
     guard !blocks.isEmpty else { return nil }
     checkedThrough = time
     sequence += 1

@@ -38,6 +38,18 @@ import SwiftUI
 
   init(clip: Clip) { self.clip = clip }
 
+  private var initialPosition = 0.0
+  var sourcePosition: Double {
+    guard audio != nil else { return initialPosition }
+    return Double(timeline.sourceFrame(forEdited: cursor)) / Double(EditAudio.rate)
+  }
+  func startAt(_ seconds: Double) {
+    initialPosition = seconds
+    guard audio != nil else { return }
+    cursor = timeline.editedFrame(forSource: Int((seconds * Double(EditAudio.rate)).rounded()))
+    if cursor < offset || cursor >= offset + visibleCount { magnify(zoom) }
+  }
+
   var visibleCount: Int { max(1, timeline.count / zoom) }
   var maxOffset: Int { max(0, timeline.count - visibleCount) }
   var canSplit: Bool { cursor >= 4800 && timeline.count - cursor >= 4800 }
@@ -53,6 +65,7 @@ import SwiftUI
       includeMix = result.meetingMix
       active = result.channels[0].id
       timeline = EditTimeline(frames: result.frames)
+      startAt(initialPosition)
       refresh()
 
     } catch is CancellationError { return } catch { problem = error.localizedDescription }
