@@ -165,7 +165,7 @@ struct TranscriptView: View {
       VStack(alignment:.leading) {
         ScrollView { if let origin = job.details { LanguageDetails(origin:origin) } }
         Button("Готово") { job.details = nil }.keyboardShortcut(.cancelAction)
-      }.padding(20).frame(minWidth:430,minHeight:340)
+      }.padding(20).workspaceDialog(minimumWidth: 430)
     }
   }
 
@@ -280,7 +280,7 @@ struct TranscriptView: View {
     if let doc = job.document {
       ZStack(alignment: .bottom) {
         if job.chat {
-          TranscriptChat(doc: doc, media: media, job: job, focus: clock.focus)
+          TranscriptChat(doc: doc, media: media, job: job, files: job.files, focus: clock.focus)
         } else {
           TranscriptEditor(job: job, focus: clock.focus, doc: doc, url: media.url)
             .id(job.review)

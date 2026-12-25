@@ -65,7 +65,7 @@ struct LanguageModel: Identifiable {
   let context: Int?
 
   init?(_ item: [String: Any]) {
-    guard let id = item["id"] as? String, !id.isEmpty else { return nil }
+    guard let id = item["id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
     self.id = id
     // The loaded context may differ from both the training window and the VRAM estimate.
     let fields = ["n_ctx", "context_length", "max_model_len", "context_window", "max_context_length"]
@@ -145,8 +145,10 @@ final class LanguageAPI: NSObject, URLSessionTaskDelegate {
     }
     let json = try JSONSerialization.jsonObject(with: data) as? [String:Any]
     if models {
-      let items = (json?["data"] as? [[String:Any]] ?? []).compactMap(LanguageModel.init).sorted { $0.id < $1.id }
-      guard !items.isEmpty else { throw Failure("Список недоступен. Введите модель вручную.") }
+      var seen = Set<String>()
+      let items = (json?["data"] as? [[String:Any]] ?? []).compactMap(LanguageModel.init)
+        .filter { seen.insert($0.id).inserted }.sorted { $0.id < $1.id }
+      guard !items.isEmpty else { throw Failure("Список моделей недоступен.") }
       return LanguageReply(text: "", model: "", models: items)
     }
     guard let choice = (json?["choices"] as? [[String:Any]])?.first,

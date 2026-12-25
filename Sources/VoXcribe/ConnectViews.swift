@@ -351,7 +351,7 @@ struct MeetingControls: View {
           Toggle(isOn: monitor.enabled) {
             Label(monitor.title, systemImage: monitor.enabled.wrappedValue ? "eye" : "eye.slash")
               .frame(maxWidth: .infinity, alignment: .leading)
-          }.tint(.blue).disabled(monitor.recording)
+          }.toggleStyle(RecorderSwitch(tint: .blue, showLabel: true)).disabled(monitor.recording)
             .accessibilityLabel("Учитывать встречи " + monitor.title)
             .help(monitor.recording ? "Сначала остановите запись встречи" :
               "При отключении вход в комнату не влияет на запись. Настройка автозаписи сохранится.")

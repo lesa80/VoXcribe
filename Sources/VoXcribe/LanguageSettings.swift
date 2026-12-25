@@ -34,30 +34,49 @@ struct DictionaryChecks: View {
 
 // One in-memory draft per section. Switching sections never reloads a field being edited.
 @MainActor final class LanguageEdits: ObservableObject {
-  @Published var profile: LanguageProfile
+  @Published var profile: LanguageProfile {
+    didSet {
+      if profile.id != oldValue.id || profile.address != oldValue.address || profile.token != oldValue.token {
+        secret = ""
+        refreshCatalogue()
+      }
+    }
+  }
   @Published var primary: Bool
-  @Published var secret = ""
+  @Published var secret = "" {
+    didSet { if secret != oldValue { refreshCatalogue() } }
+  }
   @Published var prompt: LanguagePrompt
   @Published var dict: LanguageDictionary
   @Published var csv: String
-  @Published var models = [LanguageModel]()
+  // A request identity that never includes the API key.
+  @Published private(set) var catalogueID = UUID()
+  func refreshCatalogue() { catalogueID = UUID() }
+  private let defaults: UserDefaults
   private var baseProfile: LanguageProfile
   private var basePrimary: Bool
   private var basePrompt: LanguagePrompt
   private var baseDictionary: LanguageDictionary
   private var baseCSV: String
 
-  init() {
-    let library = LanguageStore.shared.library
-    let first = library.dictionaries.first ?? LanguageDictionary(name: "", entries: [])
-    profile = library.preferred
-    primary = true
-    prompt = library.prompts[0]
+  init(library supplied: LanguageLibrary? = nil, defaults: UserDefaults = .standard) {
+    let library = supplied ?? LanguageStore.shared.library
+    self.defaults = defaults
+    func last<T: Identifiable>(_ items: [T], _ key: String) -> T? where T.ID == UUID {
+      let id = defaults.string(forKey: key)
+      return items.first { $0.id.uuidString == id }
+    }
+    let first = last(library.dictionaries, "editedDictionary") ?? library.dictionaries.first ?? LanguageDictionary(name: "", entries: [])
+    let connection = last(library.profiles, "editedProfile") ?? library.preferred
+    let instruction = last(library.prompts, "editedPrompt") ?? library.prompts[0]
+    profile = connection
+    primary = connection.id == library.preferred.id
+    prompt = instruction
     dict = first
     csv = first.csv
-    baseProfile = library.preferred
-    basePrimary = true
-    basePrompt = library.prompts[0]
+    baseProfile = connection
+    basePrimary = connection.id == library.preferred.id
+    basePrompt = instruction
     baseDictionary = first
     baseCSV = first.csv
   }
@@ -90,18 +109,20 @@ struct DictionaryChecks: View {
     baseProfile = profile
     basePrimary = primary
     secret = ""
-    models = []
+    defaults.set(value.id.uuidString, forKey: "editedProfile")
   }
 
   func load(_ value: LanguagePrompt) {
     prompt = value
     basePrompt = value
+    defaults.set(value.id.uuidString, forKey: "editedPrompt")
   }
 
   func load(_ value: LanguageDictionary) {
     dict = value
     csv = value.csv
     baseDictionary = value
+    defaults.set(value.id.uuidString, forKey: "editedDictionary")
     baseCSV = csv
   }
 
@@ -167,6 +188,11 @@ struct LanguageSettings: View {
   @ViewState private var failure = false
   @ViewState private var deleting = false
   @ViewState private var request: Task<Void, Never>?
+  @ViewState private var loadedID: UUID?
+  @ViewState private var catalogue = [LanguageModel]()
+  private var loading: Bool { loadedID != edits.catalogueID }
+  private var models: [LanguageModel] { loading ? [] : catalogue }
+  private var selectedModel: LanguageModel? { models.first { $0.id == profile.model } }
   private var lib: LanguageLibrary { store.library }
   private var profile: LanguageProfile { edits.profile }
   private var prompt: LanguagePrompt { edits.prompt }
@@ -179,7 +205,7 @@ struct LanguageSettings: View {
     case 0:
       if empty(profile.name) { return "Укажите название подключения" }
       if empty(profile.address) { return "Укажите адрес API" }
-      if empty(profile.model) { return "Введите или выберите модель" }
+      if selectedModel == nil { return loading ? "Загружаем модели…" : models.isEmpty ? "Список моделей недоступен" : "Выберите модель" }
     case 1:
       if empty(prompt.name) { return "Дайте промпту название" }
       if empty(prompt.body) { return "Добавьте инструкцию" }
@@ -201,6 +227,7 @@ struct LanguageSettings: View {
             VStack(alignment: .leading, spacing: 16) { connection }
               .frame(maxWidth: .infinity, alignment: .leading).padding(3).disabled(busy)
           }
+          .task(id: edits.catalogueID) { await loadCatalogue() }
         } else if expanded {
           textArea(height: nil)
         } else if bounds.size.width >= 780 && bounds.size.height >= 440 {
@@ -261,7 +288,7 @@ struct LanguageSettings: View {
             }.actionStyle()
           }
           if tab == 0 {
-            Button("Проверить") { check(false) }.actionStyle().disabled(invalid != nil)
+            Button("Проверить") { check() }.actionStyle().disabled(invalid != nil)
               .help("Отправить короткий тест без данных встречи")
           }
           Button("Сохранить") {
@@ -287,21 +314,30 @@ struct LanguageSettings: View {
     catch { message = error.localizedDescription; failure = true }
   }
 
-  private func check(_ list: Bool) {
+  @MainActor private func loadCatalogue() async {
+    let id = edits.catalogueID
+    let config = profile, password = edits.secret
+    let isDraft = savedProfile?.address != config.address || !password.isEmpty
+    loadedID = nil
+    catalogue = []
+    if isDraft { try? await Task.sleep(for: .milliseconds(600)) }
+    guard !Task.isCancelled, edits.catalogueID == id else { return }
+    let items = (try? await LanguageAPI.catalogue(for: config, key: password)) ?? []
+    guard !Task.isCancelled, edits.catalogueID == id else { return }
+    catalogue = items
+    loadedID = id
+  }
+
+  private func check() {
     message = ""
     let config = profile, password = edits.secret
     request = Task {
       defer { request = nil }
       do {
         let response = try await LanguageAPI.call(config,
-          request: list ? nil : LanguageRequest(system: "Ответь одним словом.", input: "Напиши ОК."), key: password)
+          request: LanguageRequest(system: "Ответь одним словом.", input: "Напиши ОК."), key: password)
         guard !Task.isCancelled else { return }
-        if list {
-          edits.models = response.models
-        } else {
-          edits.models = try await LanguageAPI.catalogue(for: config, key: password)
-        }
-        message = list ? "Список загружен. Выберите модель." : "Подключение работает · " + response.model
+        message = "Подключение работает · " + response.model
         failure = false
       } catch {
         if !Task.isCancelled { failure = true; message = error.localizedDescription }
@@ -361,22 +397,16 @@ struct LanguageSettings: View {
         field("Название подключения", "Например, Рабочий сервер", $edits.profile.name)
         VStack(alignment: .leading, spacing: 6) {
           field("Адрес API", "https://example.org/v1", $edits.profile.address)
-            .onChange(of: profile.address) { _, _ in edits.secret = ""; edits.models = []; message = "" }
           Text("Базовый адрес OpenAI-совместимого сервера. Путь /chat/completions добавляется автоматически.")
             .foregroundStyle(.secondary)
         }
         Divider()
         SettingSwitch(title: "Использовать ключ API", isOn: $edits.profile.token)
-          .onChange(of: profile.token) { _, on in
-            if !on { edits.secret = "" }
-            edits.models = []
-          }
         if profile.token {
           SecureField(savedProfile?.token == true && savedProfile?.address == profile.address
                       ? "Оставьте пустым, чтобы использовать сохранённый ключ" : "Введите ключ API",
                       text: $edits.secret)
             .textFieldStyle(.roundedBorder).accessibilityLabel("Ключ API")
-            .onChange(of: edits.secret) { _, _ in if !edits.models.isEmpty { edits.models = [] } }
           Text("Ключ хранится в Связке ключей для этого адреса.").foregroundStyle(.secondary)
         }
       }.padding(18).settingsPanel()
@@ -384,23 +414,34 @@ struct LanguageSettings: View {
         HStack {
           Text("Модель").font(.headline)
           Spacer()
-          Button("Загрузить список") { check(true) }.actionStyle().disabled(profile.address.isEmpty)
+          if loading { ProgressView().controlSize(.small) }
+          Button("Обновить список") { edits.refreshCatalogue() }.actionStyle()
+            .disabled(loading || profile.address.isEmpty)
         }
-        TextField("Введите идентификатор модели", text: $edits.profile.model)
-          .textFieldStyle(.roundedBorder).accessibilityLabel("Идентификатор модели")
-        if !edits.models.isEmpty {
-          selection("Выбрать из списка") {
-            ForEach(edits.models) { model in Button(model.id) { edits.profile.model = model.id; message = "" } }
+        Picker("Модель", selection: Binding(
+          get: { selectedModel?.id ?? "" },
+          set: { id in
+            if models.contains(where: { $0.id == id }) { edits.profile.model = id }
+          })) {
+          if selectedModel == nil {
+            Text(loading ? "Загрузка…" : models.isEmpty ? "Нет моделей" : "Выберите модель").tag("")
           }
-        }
-        if let selected = edits.models.first(where: { $0.id == profile.model }) {
+          ForEach(models) { model in Text(verbatim: model.id).tag(model.id) }
+        }.labelsHidden().pickerStyle(.menu).disabled(models.isEmpty)
+          .frame(maxWidth: .infinity, alignment: .leading).help(selectedModel?.id ?? "Модель")
+        if !loading && models.isEmpty {
+          Label("Список моделей недоступен. Проверьте адрес API и ключ, затем обновите список.",
+                systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+        } else if let selected = selectedModel {
           if let context = selected.context {
             Text("Контекст модели · \(context.formatted()) токенов").foregroundStyle(.secondary)
           } else {
             Text("API не указал размер контекста.").foregroundStyle(.secondary)
           }
-        } else {
-          Text("VoXcribe автоматически уточнит контекст модели перед обработкой.").foregroundStyle(.secondary)
+        } else if !loading && !profile.model.isEmpty {
+          Text("Модели «\(profile.model)» нет в списке. Выберите другую модель.").foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
         }
         Text("Проверка отправит модели короткий запрос без данных встречи.").foregroundStyle(.secondary)
         if profile.id != lib.preferred.id {

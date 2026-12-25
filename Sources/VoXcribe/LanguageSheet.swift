@@ -76,6 +76,7 @@ struct DictionaryPriority: View {
 }
 
 struct LanguageSheet: View {
+  @Environment(\.workspaceSize) private var workspace
   @ObservedObject var job: Transcription
   let media: Media
   let launch: LanguageLaunch
@@ -96,6 +97,7 @@ struct LanguageSheet: View {
   @ViewState private var completed: LanguagePlan.Result?
   @ViewState private var additional = ""
   @ViewState private var configure = false
+  @ViewState private var profileOverride: UUID?
   @StateObject private var edits = LanguageEdits()
   @ViewState private var libraryTab = 0
   @ViewState private var firstOnly = false
@@ -115,11 +117,19 @@ struct LanguageSheet: View {
     self.media = media
     self.launch = launch
     let library = LanguageStore.shared.library
-    let prompt = library.prompts.first { !$0.archived && $0.normalize == launch.normalize }!
-    let tracks = Set(media.tracks.filter { $0.label.hasPrefix(MeetingLabel.prefix) }.map(\.id))
+    let preferences = LanguageDialogOptions.load(normalize: launch.normalize)
+    let recording = LanguageRecordingOptions.load(media.url, number: media.fileNumber, normalize: launch.normalize)
+    let tracks = recording?.tracks.intersection(media.tracks.map(\.id))
+      ?? Set(media.tracks.filter { $0.label.hasPrefix(MeetingLabel.prefix) }.map(\.id))
+    var source = job.resultURL?.path ?? ""
+    if let recording, recording.openedFrom == source, recording.source != source,
+       job.files.versions(media.url).contains(where: { $0.path == recording.source }) {
+      source = recording.source
+    }
     let work = job.languageWork
-    let settings = work?.source.origin ?? launch.original ?? LanguageOrigin(source:job.resultURL?.path ?? "",fingerprint:"",
-      profile:library.preferred,prompt:prompt,glossaries:[],anonymous:true,gap:1.5,wholeDictionary:false,singleTracks:tracks)
+    let settings = work?.source.origin ?? launch.original ?? preferences.resolve(
+      in: library, normalize: launch.normalize, source: source, tracks: tracks)
+    _firstOnly = ViewState(initialValue: launch.normalize && launch.original == nil && work == nil && preferences.firstOnly)
     _options = ViewState(initialValue:settings)
     if let work, work.launch.id == launch.id {
       _plan = ViewState(initialValue:work.result?.plan ?? work.source)
@@ -130,14 +140,19 @@ struct LanguageSheet: View {
       _issue = ViewState(initialValue:work.issue)
     }
     _frozen = ViewState(initialValue:launch.original != nil)
-    if work?.launch.id == launch.id {
-      _selected = ViewState(initialValue: Set(settings.glossaries.map(\.id)))
-      _priority = ViewState(initialValue: settings.glossaries.first?.id)
-    } else {
-      _selected = ViewState(initialValue:prompt.dictionaries.union(library.dictionaries.filter {
-        $0.normal && launch.normalize
-      }.map(\.id)))
-    }
+    _selected = ViewState(initialValue: Set(settings.glossaries.map(\.id)))
+    _priority = ViewState(initialValue: settings.glossaries.first?.id)
+  }
+
+  private var preferences: LanguageDialogOptions {
+    LanguageDialogOptions(profile: options.profile.id == library.preferred.id ? nil : options.profile.id,
+      prompt: options.prompt.id, dictionaries: selected, priority: priority, anonymous: options.anonymous,
+      gap: options.gap, wholeDictionary: options.wholeDictionary, transcript: options.transcript, firstOnly: firstOnly)
+  }
+
+  private var recordingOptions: LanguageRecordingOptions {
+    LanguageRecordingOptions(fileNumber: media.fileNumber, openedFrom: job.resultURL?.path ?? "",
+      source: options.source, tracks: options.singleTracks)
   }
 
   var body: some View {
@@ -206,12 +221,18 @@ struct LanguageSheet: View {
             for tab in 0...2 { edits.revert(tab) }
             configure = false
             if !frozen {
-              options.profile = library.preferred
-              choose(prompts.first { $0.id == options.prompt.id } ?? prompts[0])
+              options.profile = library.profiles.first { $0.id == profileOverride } ?? library.preferred
+              if let current = prompts.first(where: { $0.id == options.prompt.id }) {
+                options.prompt = current
+                selected.formIntersection(library.dictionaries.map(\.id))
+              } else { choose(prompts[0]) }
             }
           }
         } else if stage == 0 {
-          Button("Настройки моделей") { configure = true }
+          Button("Настройки моделей") {
+            profileOverride = preferences.profile
+            configure = true
+          }
           Spacer()
           Button("Проверить запрос") { prepare() }.buttonStyle(.borderedProminent).disabled(options.profile.model.isEmpty)
         } else if stage == 1 {
@@ -233,7 +254,13 @@ struct LanguageSheet: View {
           }
         }
       }.controlSize(.large)
-    }.padding(22).frame(minWidth:550,idealWidth:720,maxWidth:1100,minHeight:460,idealHeight:605,maxHeight:900)
+    }.padding(22).workspaceDialog(minimumWidth: 550)
+      .onChange(of: preferences) { _, value in
+        if !frozen && !configure { value.save(normalize: launch.normalize) }
+      }
+      .onChange(of: recordingOptions) { _, value in
+        if !frozen && task == nil && stage == 0 { value.save(media.url, normalize: launch.normalize) }
+      }
       .interactiveDismissDisabled(task != nil || (configure && edits.unsaved)).onDisappear {
         if job.languageWork?.task == nil { task?.cancel() }
       }.onAppear {
@@ -277,7 +304,7 @@ struct LanguageSheet: View {
       }
       Text("Дополнительные указания на этот запуск").font(.headline)
       TextEditor(text: $additional).font(.system(size: 15)).scrollContentBackground(.hidden)
-        .frame(height: 180).padding(10).controlSurface().accessibilityLabel("Дополнительные указания")
+        .frame(height: max(180, floor(workspace.height * 0.23))).padding(10).controlSurface().accessibilityLabel("Дополнительные указания")
       Divider()
       Text("Словари").font(.headline)
       DictionaryChecks(items:library.dictionaries,ids:$selected)

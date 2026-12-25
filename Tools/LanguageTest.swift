@@ -1,7 +1,54 @@
 import Foundation
 
 enum LanguageTest {
+  static func dialogPreferences(in folder: URL) throws {
+    let suite = "test.dialogs." + UUID().uuidString
+    let prefs = UserDefaults(suiteName: suite)!
+    defer { prefs.removePersistentDomain(forName: suite) }
+    var library = LanguageLibrary()
+    let alternate = LanguageProfile(name: "Alternate", model: "first")
+    library.profiles.append(alternate)
+    let chosen = library.prompts[2]
+    let terms = LanguageDictionary(name: "Terms", entries: [])
+    library.dictionaries.append(terms)
+    let fields = TranscriptExport(format: .vtt, times: true, people: false, tracks: true)
+    let export = TranscriptExport(format: .markdown, times: false, people: true, tracks: false)
+    export.rememberExport(in: prefs)
+    let document = LanguageDialogOptions(profile: alternate.id, prompt: chosen.id,
+      dictionaries: Set(library.dictionaries.map(\.id)), priority: terms.id, anonymous: false,
+      wholeDictionary: true, transcript: fields)
+    document.save(normalize: false, to: prefs)
+    let normal = LanguageDialogOptions(gap: 2.75, firstOnly: true)
+    normal.save(normalize: true, to: prefs)
+    precondition(TranscriptExport.lastExport(in: prefs) == export)
+    precondition(LanguageDialogOptions.load(normalize: true, from: prefs) == normal)
+    let saved = LanguageDialogOptions.load(normalize: false, from: prefs)
+    precondition(saved == document)
+    library.profiles[1].model = "updated"
+    let origin = saved.resolve(in: library, normalize: false, source: "current", tracks: [])
+    precondition(origin.profile.model == "updated" && origin.prompt.id == chosen.id)
+    precondition(origin.glossaries.first?.id == terms.id && origin.transcript == fields)
+    library.profiles.removeLast()
+    library.prompts[2].archived = true
+    library.dictionaries.removeLast()
+    let fallback = saved.resolve(in: library, normalize: false, source: "new", tracks: [1])
+    precondition(fallback.profile == library.preferred && fallback.prompt.id != chosen.id && fallback.source == "new")
+    precondition(fallback.glossaries.isEmpty)
+    let recording = LanguageRecordingOptions(fileNumber: 12, openedFrom: "one", source: "two", tracks: [1, 4])
+    recording.save(folder, normalize: true, to: prefs)
+    precondition(LanguageRecordingOptions.load(folder, number: 12, normalize: true, from: prefs) == recording)
+    precondition(LanguageRecordingOptions.load(folder, number: 12, normalize: false, from: prefs) == nil)
+    precondition(LanguageRecordingOptions.load(folder, number: 13, normalize: true, from: prefs) == nil)
+    LanguageRecordingOptions.remove(folder, from: prefs)
+    precondition(LanguageRecordingOptions.load(folder, number: 12, normalize: true, from: prefs) == nil)
+    let invalid = Data(#"{"data":[{"id":" "}]}"#.utf8)
+    do { _ = try LanguageAPI.parse(invalid, status: 200, models: true); preconditionFailure("Empty catalogue") }
+    catch is Failure {}
+    print("PASS separate dialog settings, updated library, deleted items and recording isolation")
+  }
+
   static func run(in folder: URL) async throws {
+    try dialogPreferences(in: folder)
     let dir = folder.appendingPathComponent("Language")
     try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
     let source = dir.appendingPathComponent("Source.txt")
@@ -172,6 +219,7 @@ enum LanguageTest {
       {"data":[
         {"id":"demo","context_length":1048576,"max_context_length":695808,"native_context_length":1048576},
         {"id":"fake","max_model_len":"4096"},
+        {"id":"fake"},
         {"id":"missing","context_length":null,"n_ctx":false,"max_context_length":-1},
         {"id":"active","context_length":8192,"max_context_length":131072}
       ]}

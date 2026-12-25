@@ -1,6 +1,13 @@
 import CoreGraphics
 
 struct WorkspaceLayout: Equatable {
+  // The available size is the workspace content, excluding the title bar.
+  static func dialogSize(in size: CGSize, minimumWidth: CGFloat, preferredHeight: CGFloat? = nil) -> CGSize {
+    let width = min(max(1, size.width - 24), max(minimumWidth, floor(size.width * 2 / 3)))
+    let height = max(1, floor(size.height * 0.9))
+    return CGSize(width: width, height: min(height, preferredHeight ?? height))
+  }
+
   static let projectInset: CGFloat = 22
   static let pairWidth: CGFloat = 842
   static func structureBounds(_ width: CGFloat) -> ClosedRange<CGFloat> {

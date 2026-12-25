@@ -207,3 +207,74 @@ struct LanguageOrigin: Codable {
     return [doc,json]
   }
 }
+
+// Save choices, never copies of credentials, prompt bodies, meeting text or job state.
+struct LanguageDialogOptions: Codable, Equatable {
+  var profile: UUID?
+  var prompt: UUID?
+  var dictionaries: Set<UUID>?
+  var priority: UUID?
+  var anonymous = true
+  var gap = 1.5
+  var wholeDictionary = false
+  var transcript: TranscriptExport?
+  var firstOnly = false
+
+  private static func key(_ normalize: Bool) -> String {
+    normalize ? "normalizationOptions" : "artifactOptions"
+  }
+
+  static func load(normalize: Bool, from defaults: UserDefaults = .standard) -> Self {
+    guard let data = defaults.data(forKey: key(normalize)),
+      let value = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+    return value
+  }
+
+  func save(normalize: Bool, to defaults: UserDefaults = .standard) {
+    defaults.set(try? JSONEncoder().encode(self), forKey: Self.key(normalize))
+  }
+
+  func resolve(in library: LanguageLibrary, normalize: Bool, source: String,
+               tracks: Set<Int>) -> LanguageOrigin {
+    let prompts = library.prompts.filter { !$0.archived && $0.normalize == normalize }
+    let instruction = prompts.first { $0.id == prompt } ?? prompts[0]
+    let connection = library.profiles.first { $0.id == profile } ?? library.preferred
+    let suggested = instruction.dictionaries.union(library.dictionaries.filter { normalize && $0.normal }.map(\.id))
+    let ids = instruction.id == prompt ? dictionaries ?? suggested : suggested
+    var selected = library.dictionaries.filter { ids.contains($0.id) }
+    if instruction.id == prompt, let first = selected.firstIndex(where: { $0.id == priority }) {
+      let item = selected.remove(at: first)
+      selected.insert(item, at: 0)
+    }
+    return LanguageOrigin(source: source, fingerprint: "", profile: connection, prompt: instruction,
+      glossaries: selected, anonymous: anonymous, gap: min(5, max(0, gap)), wholeDictionary: wholeDictionary,
+      singleTracks: tracks, transcript: normalize ? nil : transcript)
+  }
+}
+
+// A source override applies only when opening from the same transcript version.
+struct LanguageRecordingOptions: Codable, Equatable {
+  let fileNumber: UInt64?
+  let openedFrom: String
+  let source: String
+  let tracks: Set<Int>
+
+  private static func key(_ file: URL, _ normalize: Bool) -> String {
+    let path = file.standardizedFileURL.path
+    return (normalize ? "normalizationSource." : "artifactSource.") + LanguageLibrary.digest(Data(path.utf8))
+  }
+
+  static func load(_ file: URL, number: UInt64?, normalize: Bool, from defaults: UserDefaults = .standard) -> Self? {
+    guard let data = defaults.data(forKey: key(file, normalize)),
+      let value = try? JSONDecoder().decode(Self.self, from: data), value.fileNumber == number else { return nil }
+    return value
+  }
+
+  func save(_ file: URL, normalize: Bool, to defaults: UserDefaults = .standard) {
+    defaults.set(try? JSONEncoder().encode(self), forKey: Self.key(file, normalize))
+  }
+
+  static func remove(_ file: URL, from defaults: UserDefaults) {
+    for mode in [true, false] { defaults.removeObject(forKey: key(file, mode)) }
+  }
+}

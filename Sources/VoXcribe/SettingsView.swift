@@ -55,7 +55,7 @@ struct SettingsView: View {
     }
   }
 
-  // Existing shortcuts and saved preferences use the first five indices.
+  // Keep existing settings page indices stable for saved preferences and shortcuts.
   private let sections = [
     Section("Запись", "mic.fill", .blue, "Где сохранять новые записи и какие дорожки будут в файле."),
     Section("Автозапись", "waveform", .purple, "Запись по голосу включается на главном экране в блоке «Автозапись»."),
@@ -63,11 +63,14 @@ struct SettingsView: View {
     Section("Интеграции", "puzzlepiece.extension.fill", .indigo, "Подключите сервис встреч, чтобы записывать голоса участников по отдельности."),
     Section("Подключения", "network", .blue, "Укажите адрес сервера и выберите модель для обработки текста."),
     Section("Промпты", "text.bubble.fill", .purple, "Инструкции для исправления расшифровки и создания документов."),
-    Section("Словари", "character.book.closed.fill", .orange, "Подскажите модели правильное написание имён, сокращений и терминов.")
+    Section("Словари", "character.book.closed.fill", .orange, "Подскажите модели правильное написание имён, сокращений и терминов."),
   ]
   private var current: Int { sections.indices.contains(page) ? page : 0 }
 
-  private func links(_ range: Range<Int>) -> some View {
+  private let generalPages = [0, 1, 2, 3]
+  private let modelPages = [4, 5, 6]
+
+  private func links(_ range: [Int]) -> some View {
     ForEach(range, id: \.self) { index in
       let entry = sections[index]
       Button { page = index } label: {
@@ -77,7 +80,7 @@ struct SettingsView: View {
             .background(entry.color.gradient, in: RoundedRectangle(cornerRadius: 8))
           Text(entry.title).font(.system(size: 14, weight: current == index ? .semibold : .regular))
           Spacer(minLength: 0)
-          if index >= 4 { PendingChange(edits: edits, tab: index - 4) }
+          if modelPages.contains(index) { PendingChange(edits: edits, tab: index - 4) }
         }.padding(.horizontal, 10).frame(height: 44)
           .background(current == index ? Color.accentColor.opacity(0.14) : .clear,
                       in: RoundedRectangle(cornerRadius: 11)).contentShape(Rectangle())
@@ -89,10 +92,10 @@ struct SettingsView: View {
     VStack(alignment: .leading, spacing: 4) {
       Text("Настройки").font(.system(size: 22, weight: .bold))
         .padding(.leading, 10).padding(.bottom, 15)
-      links(0..<4)
+      links(generalPages)
       Text("Языковые модели").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
         .padding(.leading, 10).padding(.top, 17).padding(.bottom, 3)
-      links(4..<7)
+      links(modelPages)
       AppFooter().padding(.horizontal, 8)
     }.padding(.horizontal, 12).padding(.vertical, 18).frame(width: 222)
       .background(LinearGradient(colors: [.cyan.opacity(0.08), .indigo.opacity(0.09)],
@@ -101,7 +104,7 @@ struct SettingsView: View {
 
   private var menu: some View {
     Menu {
-      ForEach(sections.indices, id: \.self) { index in
+      ForEach(generalPages + modelPages, id: \.self) { index in
         if index == 4 { Divider() }
         Button { page = index } label: {
           Label(sections[index].title, systemImage: current == index ? "checkmark" : sections[index].symbol)
@@ -118,7 +121,7 @@ struct SettingsView: View {
 
   var body: some View {
     GeometryReader { bounds in
-      let wide = bounds.size.width >= 744 && bounds.size.height >= 470
+      let wide = bounds.size.width >= 744 && bounds.size.height >= 510
       let margin: CGFloat = bounds.size.width < 520 ? 16 : 26
       let contentWidth = bounds.size.width - (wide ? 223 : 0) - 2 * margin
       HStack(spacing: 0) {
@@ -128,7 +131,7 @@ struct SettingsView: View {
             if wide { Text(sections[current].title).font(.system(size: 23, weight: .bold)) }
             else { menu }
             Spacer(minLength: 4)
-            Button("Готово", action: close).actionStyle(current < 4 ? .accentColor : nil)
+            Button("Готово", action: close).actionStyle(!modelPages.contains(current) ? .accentColor : nil)
               .keyboardShortcut(.cancelAction).help("Вернуться к работе (Esc)")
           }
           if bounds.size.height > 560 {
@@ -136,7 +139,7 @@ struct SettingsView: View {
               .fixedSize(horizontal: false, vertical: true).padding(.top, 5)
           }
           Divider().padding(.vertical, 14)
-          if current >= 4 {
+          if modelPages.contains(current) {
             LanguageSettings(edits: edits, tab: current - 4).id(current)
           } else {
             ScrollView {
@@ -150,7 +153,7 @@ struct SettingsView: View {
               }.frame(maxWidth: .infinity, alignment: .leading).padding(3)
             }.id(current)
           }
-          if current < 4 || recordingStatus != nil {
+          if !modelPages.contains(current) || recordingStatus != nil {
             Divider().padding(.vertical, 12)
             if let recordingStatus {
               HStack {
@@ -165,7 +168,7 @@ struct SettingsView: View {
             }
           }
         }.padding(.horizontal, margin).padding(.top, 16).padding(.bottom, 14)
-          .frame(maxWidth: current >= 5 ? .infinity : 1040).frame(maxWidth: .infinity)
+          .frame(maxWidth: modelPages.contains(current) && current >= 5 ? .infinity : 1040).frame(maxWidth: .infinity)
       }.controlSize(.large)
     }.background(Color(nsColor: .windowBackgroundColor).overlay(Color.primary.opacity(0.025)))
   }

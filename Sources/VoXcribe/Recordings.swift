@@ -53,6 +53,29 @@ struct Clip: Identifiable {
 
 @MainActor final class Recordings: ObservableObject {
   private let defaults: UserDefaults
+
+  // Store only explicit choices. A replacement file at the same path starts shared.
+  @Published private var personalMicrophones: [String: [String: UInt64]] {
+    didSet { defaults.set(personalMicrophones, forKey: "personalMicrophones") }
+  }
+
+  func isOwnReply(track: Int?, in media: Media) -> Bool {
+    switch media.chatRole(for: track) {
+    case .localParticipant: return true
+    case .other: return false
+    case .microphone:
+      guard let track, let number = media.fileNumber else { return false }
+      return personalMicrophones[media.url.standardizedFileURL.path]?[String(track)] == number
+    }
+  }
+
+  func setPersonalMicrophone(_ personal: Bool, track: Int, in media: Media) {
+    guard media.chatRole(for: track) == .microphone, let number = media.fileNumber else { return }
+    let path = media.url.standardizedFileURL.path
+    var choices = personalMicrophones[path] ?? [:]
+    choices[String(track)] = personal ? number : nil
+    personalMicrophones[path] = choices.isEmpty ? nil : choices
+  }
   private var index: RecordingIndex?
   private var metadata = [URL: RecordingIndex.Metadata]()
   private var pending = ArraySlice<URL>()
@@ -113,10 +136,10 @@ struct Clip: Identifiable {
   @Published var search = false
   @Published private(set) var processing: ProcessingTime?
   @Published var merging = false
-  @Published var confirm = false {
-    didSet { if confirm { cleanupAfterMerge = false } }
+  @Published var confirm = false
+  @Published var cleanupAfterMerge: Bool {
+    didSet { defaults.set(cleanupAfterMerge, forKey: "cleanupAfterMerge") }
   }
-  @Published var cleanupAfterMerge = false
   @Published var problem: String?
   @Published var playing: URL?
   let playhead = TranscriptPlayhead()
@@ -221,6 +244,8 @@ struct Clip: Identifiable {
   }
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
+    cleanupAfterMerge = defaults.bool(forKey: "cleanupAfterMerge")
+    personalMicrophones = defaults.dictionary(forKey: "personalMicrophones") as? [String: [String: UInt64]] ?? [:]
     let legacy = defaults.dictionary(forKey: "transcripts") as? [String: String] ?? [:]
     texts =
       defaults.dictionary(forKey: "transcriptHistory") as? [String: [String]]
@@ -444,6 +469,11 @@ struct Clip: Identifiable {
     if let editor = movieEditor, urls.contains(editor.url) { closeMovie() }
     for url in urls { movieChoices[url] = nil }
     MovieTitleOverride.remove(urls, from: defaults)
+    for url in urls { LanguageRecordingOptions.remove(url, from: defaults) }
+    let removedPaths = Set(urls.map { $0.standardizedFileURL.path })
+    if personalMicrophones.keys.contains(where: removedPaths.contains) {
+      personalMicrophones = personalMicrophones.filter { !removedPaths.contains($0.key) }
+    }
     if let editor = editing, urls.contains(editor.clip.id) {
       editor.stop()
       editing = nil

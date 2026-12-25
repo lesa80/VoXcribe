@@ -1,6 +1,36 @@
 import AppKit
 import SwiftUI
 
+private struct WorkspaceSizeKey: EnvironmentKey {
+  static let defaultValue = CGSize(width: 1160, height: 780)
+}
+
+extension EnvironmentValues {
+  var workspaceSize: CGSize {
+    get { self[WorkspaceSizeKey.self] }
+    set { self[WorkspaceSizeKey.self] = newValue }
+  }
+}
+
+private struct WorkspaceDialog: ViewModifier {
+  @Environment(\.workspaceSize) private var workspace
+  let minimumWidth: CGFloat
+  let preferredHeight: CGFloat?
+  let fitContent: Bool
+
+  func body(content: Content) -> some View {
+    let size = WorkspaceLayout.dialogSize(in: workspace, minimumWidth: minimumWidth, preferredHeight: preferredHeight)
+    content.frame(width: size.width, height: fitContent ? nil : size.height)
+      .frame(maxHeight: size.height)
+  }
+}
+
+extension View {
+  func workspaceDialog(minimumWidth: CGFloat, preferredHeight: CGFloat? = nil, fitContent: Bool = false) -> some View {
+    modifier(WorkspaceDialog(minimumWidth: minimumWidth, preferredHeight: preferredHeight, fitContent: fitContent))
+  }
+}
+
 struct AppFooter: View {
   static let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "VoXcribe"
   static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String

@@ -362,6 +362,6 @@ private struct SplitDialog: View {
         Button("Разделить") { Task { await editor.save(files: files, split: plan) } }
           .actionStyle(.blue).keyboardShortcut(.defaultAction)
       }.controlSize(.large)
-    }.padding(24).frame(width: 490)
+    }.padding(24).workspaceDialog(minimumWidth: 490, fitContent: true)
   }
 }

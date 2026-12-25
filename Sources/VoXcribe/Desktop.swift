@@ -35,11 +35,67 @@ extension NSToolbarItem.Identifier {
   fileprivate static let importAudio = Self("vox.import")
   fileprivate static let theme = Self("vox.theme")
   fileprivate static let settings = Self("vox.settings")
+  fileprivate static let screenFill = Self("vox.screenFill")
 }
 
 @MainActor final class WorkspaceWindow: NSWindow {
   weak var session: Session?
   private var shadowObserver: AnyCancellable?
+  private var screenFillObserver: AnyCancellable?
+  private var restoreFrame: NSRect?
+  var fillsScreen: Bool { restoreFrame != nil }
+
+  // Keep the ordinary frame independent of screen changes while the window is locked.
+  func setScreenFill(_ enabled: Bool) {
+    if enabled {
+      guard !styleMask.contains(.fullScreen), let display = screen ?? NSScreen.main else { return }
+      if !fillsScreen {
+        restoreFrame = frame
+        styleMask.remove(.resizable)
+        isMovable = false
+        standardWindowButton(.zoomButton)?.isEnabled = false
+        // AppKit can move the window again as it becomes visible. Recheck after
+        // the event, when the window's screen and title bar have settled.
+        let events = [NSWindow.didMoveNotification, NSWindow.didResizeNotification,
+                      NSWindow.didBecomeKeyNotification, NSWindow.didDeminiaturizeNotification]
+        screenFillObserver = Publishers.MergeMany(events.map {
+          NotificationCenter.default.publisher(for: $0, object: self)
+        }).receive(on: DispatchQueue.main).sink { [weak self] _ in
+          guard let self, fillsScreen, !isMiniaturized else { return }
+          setScreenFill(true)
+        }
+      }
+      if frame != display.visibleFrame { setFrame(display.visibleFrame, display: true) }
+    } else if let original = restoreFrame {
+      screenFillObserver = nil
+      styleMask.insert(.resizable)
+      isMovable = true
+      standardWindowButton(.zoomButton)?.isEnabled = true
+      setFrame(original, display: true)
+      restoreFrame = nil
+    }
+  }
+
+  private var becameKeyAt: ContinuousClock.Instant?
+
+  override func becomeKey() {
+    if !isKeyWindow { becameKeyAt = .now }
+    super.becomeKey()
+  }
+
+  func present(fromDock: Bool = false) {
+    // A Dock click from another app can make this window key just before
+    // the reopen event. Only minimize an already focused workspace.
+    if fromDock, NSApp.isActive, isKeyWindow, isVisible, !isMiniaturized,
+      let becameKeyAt, becameKeyAt.duration(to: .now) >= .milliseconds(250),
+      isOnActiveSpace, !styleMask.contains(.fullScreen), attachedSheet == nil, NSApp.modalWindow == nil {
+      performMiniaturize(nil)
+      return
+    }
+    NSApp.activate(ignoringOtherApps: true)
+    if isMiniaturized { deminiaturize(nil) }
+    makeKeyAndOrderFront(nil)
+  }
 
   func configureWindowShadows() {
     // Only sheets and auxiliary panels opt out of the system shadow.
@@ -104,6 +160,8 @@ extension NSToolbarItem.Identifier {
   private let importItem = NSToolbarItem(itemIdentifier: .importAudio)
   private let themeItem = NSMenuToolbarItem(itemIdentifier: .theme)
   private let settingsItem = NSToolbarItem(itemIdentifier: .settings)
+  private let screenFillItem = NSToolbarItem(itemIdentifier: .screenFill)
+  private var fillWorkspace = UserDefaults.standard.object(forKey: "fillWorkspace") as? Bool ?? true
   private var importCommand: NSMenuItem?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -152,6 +210,7 @@ extension NSToolbarItem.Identifier {
       window.setFrameTopLeftPoint(NSPoint(x: old.minX, y: old.maxY))
     }
     fitScreen()
+    window.setScreenFill(fillWorkspace)
     updateImport()
     window.delegate = self
     windowDidResize(Notification(name: NSWindow.didResizeNotification))
@@ -290,7 +349,7 @@ extension NSToolbarItem.Identifier {
   }
 
   func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-    [.flexibleSpace, .importAudio, .space, .theme, .settings, .library]
+    [.flexibleSpace, .importAudio, .space, .theme, .screenFill, .settings, .library]
   }
   func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
     toolbarDefaultItemIdentifiers(toolbar)
@@ -316,6 +375,11 @@ extension NSToolbarItem.Identifier {
       tool.action = #selector(toggleLibrary)
     case .theme:
       tool = themeItem
+    case .screenFill:
+      tool = screenFillItem
+      tool.visibilityPriority = .high
+      tool.action = #selector(toggleScreenFill)
+      updateScreenFillItem()
     case .settings:
       tool = settingsItem
       tool.visibilityPriority = .high
@@ -331,12 +395,38 @@ extension NSToolbarItem.Identifier {
     return tool
   }
 
+  private func updateScreenFillItem() {
+    screenFillItem.label = fillWorkspace ? "Снять фиксацию окна" : "Развернуть и закрепить окно"
+    screenFillItem.toolTip = fillWorkspace
+      ? "Снять фиксацию, чтобы переместить окно или изменить размер"
+      : "Развернуть и закрепить окно на этом экране"
+    screenFillItem.image = NSImage(systemSymbolName: fillWorkspace ? "lock.fill" : "lock.open",
+      accessibilityDescription: screenFillItem.label)
+  }
+
+  @objc private func toggleScreenFill() {
+    fillWorkspace.toggle()
+    UserDefaults.standard.set(fillWorkspace, forKey: "fillWorkspace")
+    updateScreenFillItem()
+    state.hideLibrary = false
+    if fillWorkspace && window.styleMask.contains(.fullScreen) {
+      window.toggleFullScreen(nil)
+      return
+    }
+    window.setScreenFill(fillWorkspace)
+    fitScreen()
+  }
+
   private func updateImport() {
     let available = ![Phase.running, .preparing].contains(state.transcription.phase)
     importCommand?.isEnabled = available
     importItem.isEnabled = available
   }
   private func fitScreen() {
+    if window.fillsScreen {
+      window.setScreenFill(true)
+      return
+    }
     guard let screen = window.screen ?? NSScreen.main else { return }
     let zone = screen.visibleFrame
     var f = window.frame
@@ -347,7 +437,7 @@ extension NSToolbarItem.Identifier {
     if f != window.frame { window.setFrame(f, display: true) }
   }
   private func persistFrame() {
-    guard !window.styleMask.contains(.fullScreen) else { return }
+    guard !window.fillsScreen, !window.styleMask.contains(.fullScreen) else { return }
     UserDefaults.standard.set(NSStringFromRect(window.frame), forKey: "workspaceFrame")
     if window.frame.width >= Widget.breakpoint {
       expandedWidth = window.frame.width
@@ -374,6 +464,9 @@ extension NSToolbarItem.Identifier {
     state.recordings.editing?.stop()
   }
   func windowDidMove(_ notification: Notification) { persistFrame() }
+  func windowDidChangeScreen(_ notification: Notification) {
+    if fillWorkspace && window.fillsScreen { fitScreen() }
+  }
   func applicationDidChangeScreenParameters(_ notification: Notification) { fitScreen() }
   private func expandLibrary() {
     state.closeSettings()
@@ -383,6 +476,7 @@ extension NSToolbarItem.Identifier {
     if window.frame.width < Widget.breakpoint { setWidth(expandedWidth) }
   }
   private func setWidth(_ width: CGFloat) {
+    guard !window.fillsScreen else { return }
     var f = window.frame
     f.size.width = width
     window.setFrame(f, display: true)
@@ -394,7 +488,7 @@ extension NSToolbarItem.Identifier {
       expandLibrary()
       return
     }
-    if window.styleMask.contains(.fullScreen) {
+    if window.fillsScreen || window.styleMask.contains(.fullScreen) {
       state.hideLibrary.toggle()
       return
     }
@@ -403,19 +497,18 @@ extension NSToolbarItem.Identifier {
   }
   func windowDidExitFullScreen(_ notification: Notification) {
     state.hideLibrary = false
+    window.setScreenFill(fillWorkspace)
     persistFrame()
   }
   func applicationDidBecomeActive(_ notification: Notification) {
     if !state.capturing && !state.busy { state.refresh() }
   }
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-    showMain()
+    window.present(fromDock: true)
     return false
   }
   @objc private func showMain() {
-    NSApp.activate(ignoringOtherApps: true)
-    if window.isMiniaturized { window.deminiaturize(nil) }
-    window.makeKeyAndOrderFront(nil)
+    window.present()
   }
   @objc private func choose() {
     showMain()

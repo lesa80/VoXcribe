@@ -5,8 +5,97 @@ import SwiftUI
 
 // Compile with Tools/test-bridge.sh only. Private profile, synthetic tracks, no device input.
 @main struct Integration {
+  @MainActor static func verifyMicrophoneReplies(in folder: URL) async throws {
+    let suite = "MicrophoneTest.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let dir = folder.appendingPathComponent("microphone-test")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    for i in 0...1 {
+      try Data(count: 48000 * 4).write(to: dir.appendingPathComponent("\(i).pcm"))
+    }
+    let file = try await Export(folder: dir, destination: .chosen(dir.appendingPathComponent("room.m4a"))).save()
+    let media = try await Media(file)
+    let mic = media.tracks.first { $0.label == "Микрофон" }!.id
+    let system = media.tracks.first { $0.label == "Система" }!.id
+    let files = Recordings(defaults: defaults)
+    precondition(media.tracks.allSatisfy { !files.isOwnReply(track: $0.id, in: media) })
+    files.setPersonalMicrophone(true, track: mic, in: media)
+    files.setPersonalMicrophone(true, track: system, in: media)
+    let restored = Recordings(defaults: defaults)
+    precondition(restored.isOwnReply(track: mic, in: media))
+    precondition(!restored.isOwnReply(track: system, in: media))
+    precondition(!restored.isOwnReply(track: nil, in: media) && !restored.isOwnReply(track: 99, in: media))
+    let labels = media.tracks.map { media.label(for: $0) }
+    let chunks = [Chunk(time: 0, end: 0.4, track: mic, label: labels[mic], text: "привет"),
+                  Chunk(time: 0.5, end: 0.9, track: system, label: labels[system], text: "ответ")]
+    var archive = TranscriptArchive(engine: "test", duration: media.duration, segments: chunks)
+    for normalized in [false, true] {
+      if normalized {
+        var aligned = chunks
+        aligned[0].text = "Привет!"
+        archive.aligned = aligned
+        archive.alignedText = Chunk.render(aligned)
+      }
+      let doc = TranscriptDocument(archive: archive, text: archive.alignedText ?? archive.original,
+                                   labels: labels, review: false)
+      precondition(doc.rows.map { restored.isOwnReply(track: $0.track, in: media) } == [true, false])
+    }
+    let imported = try await Export(folder: dir, destination: .chosen(dir.appendingPathComponent("import.m4a")))
+      .save(trackLabels: [0: "Вы", 1: "Участник"])
+    let unknown = try await Media(imported)
+    precondition(unknown.tracks.allSatisfy { !restored.isOwnReply(track: $0.id, in: unknown) })
+    let second = dir.appendingPathComponent("other.m4a")
+    try FileManager.default.copyItem(at: file, to: second)
+    let other = try await Media(second)
+    precondition(!restored.isOwnReply(track: mic, in: other))
+    try FileManager.default.removeItem(at: file)
+    try FileManager.default.moveItem(at: second, to: file)
+    let replacement = try await Media(file)
+    precondition(!restored.isOwnReply(track: mic, in: replacement))
+    restored.setPersonalMicrophone(false, track: mic, in: media)
+    precondition(!Recordings(defaults: defaults).isOwnReply(track: mic, in: media))
+    restored.setPersonalMicrophone(true, track: mic, in: replacement)
+    restored.forget([file])
+    precondition(!Recordings(defaults: defaults).isOwnReply(track: mic, in: replacement))
+    print("PASS shared microphone, personal replies, restoration, file isolation and removal")
+  }
+
   @MainActor static func main() throws {
     _ = NSApplication.shared
+    do {
+      let regular = CGSize(width: 1200, height: 800)
+      let large = CGSize(width: 2100, height: 1400)
+      precondition(WorkspaceLayout.dialogSize(in: regular, minimumWidth: 550) == CGSize(width: 800, height: 720))
+      precondition(WorkspaceLayout.dialogSize(in: large, minimumWidth: 550) == CGSize(width: 1400, height: 1260))
+      precondition(WorkspaceLayout.dialogSize(in: regular, minimumWidth: 500, preferredHeight: 400).height == 400)
+      let narrow = WorkspaceLayout.dialogSize(in: CGSize(width: 396, height: 480), minimumWidth: 530)
+      precondition(narrow == CGSize(width: 372, height: 432))
+
+      let window = WorkspaceWindow(contentRect: NSRect(x: 30, y: 80, width: 820, height: 540),
+        styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false)
+      window.center()
+      let original = window.frame
+      window.setScreenFill(true)
+      precondition(window.fillsScreen && !window.isMovable && !window.styleMask.contains(.resizable))
+      precondition(window.styleMask.contains(.miniaturizable) && window.frame == window.screen?.visibleFrame)
+      let target = window.frame
+      window.alphaValue = 0
+      window.orderFrontRegardless()
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+      window.setFrameOrigin(NSPoint(x: target.minX + 4, y: target.minY))
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+      precondition(window.frame == target)
+      window.setFrame(target.insetBy(dx: 8, dy: 6), display: false)
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.15))
+      precondition(window.frame == target)
+      window.setScreenFill(false)
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+      window.orderOut(nil)
+      precondition(!window.fillsScreen && window.isMovable && window.styleMask.contains(.resizable))
+      precondition(window.frame == original)
+      print("PASS workspace screen lock, frame restoration and adaptive dialogs")
+    }
     do {
       let labels = ["Анна", "Илья", "Ирина"]
       let archive = TranscriptArchive(engine: "test", duration: 12, segments: [
@@ -67,6 +156,29 @@ import SwiftUI
     let suite = "VoXcribeTest.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
+    do {
+      let first = Recordings(defaults: defaults)
+      first.cleanupAfterMerge = true
+      first.confirm = true
+      precondition(first.cleanupAfterMerge && Recordings(defaults: defaults).cleanupAfterMerge)
+      var library = LanguageLibrary()
+      library.profiles.append(LanguageProfile(name: "Test", model: "local"))
+      let edits = LanguageEdits(library: library, defaults: defaults)
+      edits.load(library.profiles[1])
+      edits.load(library.prompts[2])
+      let restored = LanguageEdits(library: library, defaults: defaults)
+      precondition(restored.profile.id == library.profiles[1].id && !restored.primary && !restored.unsaved)
+      precondition(restored.prompt.id == library.prompts[2].id)
+      let initial = restored.catalogueID
+      restored.profile.model = "different"
+      precondition(restored.catalogueID == initial)
+      restored.profile.token = true
+      restored.secret = "test-only"
+      let keyed = restored.catalogueID
+      restored.profile.address = "http://localhost:1234/v1"
+      precondition(restored.secret.isEmpty && restored.catalogueID != keyed && keyed != initial)
+      print("PASS remembered connection and merge option, model request invalidation")
+    }
     let a = Device(id: 1, uid: "A", name: "Встроенный", isDefault: true)
     let b = Device(id: 2, uid: "B", name: "Наушники")
     let moved = Device(id: 3, uid: "A", name: a.name)
@@ -160,7 +272,7 @@ import SwiftUI
       host.layoutSubtreeIfNeeded()
     }
     do {
-      let workspace = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 580),
+      let workspace = WorkspaceWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 580),
         styleMask: [.titled, .miniaturizable], backing: .buffered, defer: true)
       session.recorderWidgetEnabled = false
       session.recorderWidgetCompact = false
@@ -184,6 +296,19 @@ import SwiftUI
       workspace.makeKeyAndOrderFront(nil)
       RunLoop.main.run(until: Date().addingTimeInterval(0.15))
       precondition(workspace.isVisible && panel.window === detached && detached.isVisible)
+      workspace.miniaturize(nil)
+      RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+      precondition(workspace.isMiniaturized && detached.isVisible)
+      workspace.present(fromDock: true)
+      RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+      precondition(workspace.isVisible && !workspace.isMiniaturized && detached.isVisible)
+      workspace.present()
+      precondition(!workspace.isMiniaturized)
+      workspace.orderOut(nil)
+      workspace.present(fromDock: true)
+      precondition(workspace.isVisible && panel.window === detached && detached.isVisible)
+      precondition(session.phase == .recording && files.showingLive)
+      print("PASS Dock restores minimized and closed workspace with independent widget during recording")
       workspace.orderOut(nil)
       RunLoop.main.run(until: Date().addingTimeInterval(0.15))
       precondition(detached.isVisible)
@@ -653,6 +778,7 @@ import SwiftUI
             print("PASS MP4 decode, speaker, local/remote cameras, bounded presentation and journal offsets")
             let project = try await MovieProject.load(latest)
             var selection = project.initial
+            try await verifyMicrophoneReplies(in: folder)
             let defaults = project.lanes.filter { selection.enabled.contains($0.id) }
             precondition(!defaults.isEmpty && defaults.allSatisfy { $0.kind == .screen || $0.kind == .speaker })
             precondition(project.lanes.filter { $0.kind == .cameras }.count == 2)
@@ -675,6 +801,8 @@ import SwiftUI
             print(labels, media.duration)
             guard labels == ["Микс Jitsi", "Вы", "Anna", "Ivan"], media.defaultIDs == [1, 2, 3]
             else { exit(3) }
+            precondition(media.tracks.filter { files.isOwnReply(track: $0.id, in: media) }.map(\.id) == [1])
+            print("PASS only the explicit local Jitsi participant appears on the right")
             for (index, hz) in [(1, 220), (2, 440), (3, 880)] {
               let reader = try PCMReader(media, media.tracks[index], sampleRate: 48000)
               var n = 0

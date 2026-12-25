@@ -7,7 +7,7 @@ struct ExportTranscriptSheet: View {
   let path: URL
   let versions: [URL]
   @Environment(\.dismiss) private var dismiss
-  @ViewState private var options = TranscriptExport()
+  @ViewState private var options = TranscriptExport.lastExport()
   @ViewState private var issue: String?
   private var labels: [String] {
     media.tracks.map { $0.label.hasPrefix(MeetingLabel.prefix) ? "Дорожка \($0.id+1)" : media.label(for: $0) }
@@ -34,7 +34,8 @@ struct ExportTranscriptSheet: View {
         Button("Скопировать") { export(copy: true) }.actionStyle()
         Button("Сохранить…") { export(copy: false) }.actionStyle(.accentColor).keyboardShortcut(.defaultAction)
       }
-    }.padding(24).frame(width: 650, height: 540).controlSize(.large).onChange(of: options.format) { issue = nil }
+    }.padding(24).workspaceDialog(minimumWidth: 620).controlSize(.large)
+      .onChange(of: options) { _, value in value.rememberExport(); issue = nil }
   }
 
   private func export(copy: Bool) {

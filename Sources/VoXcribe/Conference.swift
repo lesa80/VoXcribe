@@ -492,11 +492,11 @@ struct MeetingMeter {
             in: .whitespacesAndNewlines
           ).prefix(80))
       if sourceNames[p.id] != raw && (!raw.isEmpty || labelsByID[p.id] == nil) {
-        let base = p.local ? "Вы" : raw.isEmpty ? "Участник" : raw
+        let base = p.local ? MeetingLabel.localName : raw.isEmpty ? "Участник" : raw
         var n = 1
         var name = base
         while (!p.local
-          && ["Вы", "Микрофон", "Система", "Микс", MeetingLabel.backup, MeetingLabel.mix].contains(
+          && [MeetingLabel.localName, "Микрофон", "Система", "Микс", MeetingLabel.backup, MeetingLabel.mix].contains(
             name))
           || labelsByID.contains(where: { $0.key != p.id && $0.value == name })
         {

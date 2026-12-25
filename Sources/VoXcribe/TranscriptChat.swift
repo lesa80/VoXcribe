@@ -5,6 +5,7 @@ struct TranscriptChat: View {
   let doc: TranscriptDocument
   let media: Media
   @ObservedObject var job: Transcription
+  @ObservedObject var files: Recordings
   @ObservedObject var focus: TranscriptFocus
   var previewPath: URL?
   var normalized = false
@@ -47,7 +48,7 @@ struct TranscriptChat: View {
                 }.actionStyle().fixedSize().disabled(job.locked).help(previewPath.lastPathComponent)
               }
               if column == nil {
-                VoicePopover(doc: doc, media: media, files: job.files, focus: focus, editing: !preview && job.reply != nil)
+                VoicePopover(doc: doc, media: media, files: files, focus: focus, editing: !preview && job.reply != nil)
               }
             }.frame(height: 32)
           }
@@ -58,7 +59,7 @@ struct TranscriptChat: View {
   }
 
   private var navigation: some View {
-    VoiceList(doc: doc, media: media, files: job.files, focus: focus, editing: !preview && job.reply != nil)
+    VoiceList(doc: doc, media: media, files: files, focus: focus, editing: !preview && job.reply != nil)
   }
 
   private var messages: some View {
@@ -103,14 +104,14 @@ struct TranscriptChat: View {
   }
 
   private func seek(_ time: Double, row: TranscriptDocument.Row) {
-    job.files.seek(media.url, to: min(time, media.duration))
+    files.seek(media.url, to: min(time, media.duration))
     if job.reply == nil { focus.follow(turn: row.turn) }
   }
 
   private func bubble(_ row: TranscriptDocument.Row) -> some View {
-    let mic = row.label == "Микрофон" || (media.isMeeting && row.label == "Вы")
+    let mic = media.chatRole(for: row.track) != .other
     let system = row.label == "Система"
-    let right = mic || (!media.isMeeting && !system && (row.track ?? 0) % 2 == 1)
+    let right = files.isOwnReply(track: row.track, in: media)
     let color = voiceColor(track: row.track, name: row.label, media: media)
     let name = row.label.isEmpty ? "Запись" : row.label
     let active = focus.chatRow == row.id

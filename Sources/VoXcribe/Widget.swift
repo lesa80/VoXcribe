@@ -143,7 +143,7 @@ private struct SourceRow: View {
               }
             })
         )
-        .labelsHidden().toggleStyle(.switch).tint(tint).accessibilityLabel("В запись · " + name)
+        .labelsHidden().toggleStyle(RecorderSwitch(tint: tint)).accessibilityLabel("В запись · " + name)
         .disabled(
           state.meetingRecording
             || (!state.meetingContext && route.devices.isEmpty && !enabled))
@@ -154,7 +154,8 @@ private struct SourceRow: View {
           Toggle("Автозапись по речи · " + name, isOn: Binding(
             get: { state.speechTrigger(index) },
             set: { state.setSpeechTrigger(index, enabled: $0) }
-          )).labelsHidden().disabled(!enabled || !state.canToggleSpeech)
+          )).labelsHidden().toggleStyle(RecorderSwitch(tint: tint))
+            .disabled(!enabled || !state.canToggleSpeech)
             .frame(width: 54).help(hint).accessibilityHint(hint)
         }
       }
@@ -431,7 +432,7 @@ private struct SourcePanel: View {
               .font(.caption).foregroundStyle(.secondary)
           }.frame(maxWidth: .infinity, alignment: .leading)
           Toggle("Автозапись при входе в " + monitor.title, isOn: monitor.automatic)
-            .labelsHidden().disabled(!monitor.canSetAuto).frame(width: 54)
+            .labelsHidden().toggleStyle(RecorderSwitch(tint: .blue)).disabled(!monitor.canSetAuto).frame(width: 54)
             .help("Записывать при входе в " + monitor.title)
         }
       }
@@ -601,6 +602,12 @@ struct Widget: View {
   }
 
   var body: some View {
+    GeometryReader { area in
+      workspaceWithDialogs.environment(\.workspaceSize, area.size)
+    }
+  }
+
+  private var workspaceWithDialogs: some View {
     content.overlay(
       RoundedRectangle(cornerRadius: 20).strokeBorder(
         state.dropping ? Color.accentColor : .clear, lineWidth: 3

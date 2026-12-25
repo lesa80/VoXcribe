@@ -132,7 +132,7 @@ struct ProjectText: View {
         }
       }
       ZStack(alignment: .bottom) {
-        TranscriptChat(doc: doc, media: media, job: job, focus: focus, previewPath: editable ? nil : path,
+        TranscriptChat(doc: doc, media: media, job: job, files: files, focus: focus, previewPath: editable ? nil : path,
                        normalized: normalized, messagesOnly: true).id(path)
         FollowButton(focus: focus)
         if !editable {
@@ -218,6 +218,6 @@ private struct VersionHistory: View {
       }
       if let errorText { Text(errorText).foregroundStyle(.orange) }
       Button(title, action: generate).actionStyle(.blue).disabled(job.locked)
-    }.padding(22).frame(width: 590, height: 520)
+    }.padding(22).workspaceDialog(minimumWidth: 550)
   }
 }

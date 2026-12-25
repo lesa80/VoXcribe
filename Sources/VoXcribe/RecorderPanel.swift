@@ -2,6 +2,49 @@ import AppKit
 import Combine
 import SwiftUI
 
+private struct InRecorderWidget: EnvironmentKey {
+  static let defaultValue = false
+}
+
+private extension EnvironmentValues {
+  var inRecorderWidget: Bool {
+    get { self[InRecorderWidget.self] }
+    set { self[InRecorderWidget.self] = newValue }
+  }
+}
+
+// NSSwitch desaturates in a non-key panel. Keep the source tint without
+// activating the widget or taking keyboard focus away from the current app.
+struct RecorderSwitch: ToggleStyle {
+  let tint: Color
+  var showLabel = false
+  @Environment(\.inRecorderWidget) private var inWidget
+  @Environment(\.isEnabled) private var enabled
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  func makeBody(configuration: Configuration) -> some View {
+    if inWidget {
+      Button { configuration.isOn.toggle() } label: {
+        HStack(spacing: 8) {
+          if showLabel { configuration.label }
+          Capsule()
+            .fill(configuration.isOn ? tint : Color.primary.opacity(0.15))
+            .frame(width: 54, height: 24)
+            .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+              Capsule().fill(.white).frame(width: 32, height: 20)
+                .shadow(color: .black.opacity(0.22), radius: 1.5, y: 1).padding(2)
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isOn)
+        }.contentShape(Rectangle())
+      }.buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.5)
+        .accessibilityRepresentation { Toggle(configuration).toggleStyle(.switch) }
+    } else {
+      Toggle(configuration).toggleStyle(.switch).tint(tint)
+    }
+  }
+}
+
 private struct WidgetTransparency: View {
   @AppStorage("recorderWidgetTransparency") private var transparency = 20
 
@@ -87,6 +130,7 @@ struct RecorderWidget: View {
         }.padding(.leading, 18).padding(.trailing, 14).padding(.top, 8)
       }
       RecorderControls(state: state, wave: 28, surface: .widget)
+        .environment(\.inRecorderWidget, true)
     }
     .background(Color(nsColor: .windowBackgroundColor).opacity(opacity), in: shape)
     .clipShape(shape)

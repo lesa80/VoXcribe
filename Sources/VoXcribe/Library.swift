@@ -307,8 +307,7 @@ struct MergeOrder: View {
         }.actionStyle(.blue).keyboardShortcut(.defaultAction).disabled(!ready)
       }.controlSize(.large)
     }.padding(22)
-      .frame(minWidth: 500, idealWidth: 740, maxWidth: .infinity,
-        minHeight: 350, idealHeight: min(640, 200 + CGFloat(clips.count) * 100), maxHeight: .infinity)
+      .workspaceDialog(minimumWidth: 500, preferredHeight: max(350, 200 + CGFloat(clips.count) * 100))
   }
 }
 
@@ -483,8 +482,7 @@ struct TrashDialog: View {
         }.actionStyle(.red).disabled(files.deleting || files.exporting)
       }.controlSize(.large)
     }.padding(22)
-      .frame(minWidth: 530, idealWidth: 740, maxWidth: .infinity,
-        minHeight: 360, idealHeight: CGFloat(min(660, preferred)), maxHeight: .infinity)
+      .workspaceDialog(minimumWidth: 530, preferredHeight: CGFloat(max(360, preferred)))
   }
 
   private func directory(_ url: URL) -> some View {

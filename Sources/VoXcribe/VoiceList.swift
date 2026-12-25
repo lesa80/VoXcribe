@@ -2,7 +2,7 @@ import SwiftUI
 
 func voiceColor(track: Int?, name: String, media: Media) -> Color {
   let label = track.flatMap { media.tracks.indices.contains($0) ? media.label(for: media.tracks[$0]) : nil } ?? name
-  if label == "Микрофон" || (media.isMeeting && label == "Вы") { return .blue }
+  if media.chatRole(for: track) != .other { return .blue }
   if label == "Система" { return .purple }
   if label == MeetingLabel.backup { return .brown }
   if label == MeetingLabel.mix || label == "Микс" { return .gray }
@@ -32,10 +32,17 @@ struct VoicePopover: View {
 struct VoiceList: View {
   let doc: TranscriptDocument
   let media: Media
-  let files: Recordings
+  @ObservedObject var files: Recordings
   @ObservedObject var focus: TranscriptFocus
   var editing = false
   var onJump: (() -> Void)?
+
+  private func microphoneChoice(for voice: TranscriptDocument.Voice) -> Binding<Bool>? {
+    guard case .track(let track) = voice.id, media.chatRole(for: track) == .microphone else { return nil }
+    return Binding(
+      get: { files.isOwnReply(track: track, in: media) },
+      set: { files.setPersonalMicrophone($0, track: track, in: media) })
+  }
 
   var body: some View {
     let active = doc.voiceID(for: focus.chatRow)
@@ -47,6 +54,7 @@ struct VoiceList: View {
           ForEach(doc.voices.filter { !$0.turns.isEmpty }) { voice in
             VoiceBadge(voice: voice, media: media, active: active == voice.id,
                        sounding: active == voice.id && focus.chatHit != nil,
+                       microphoneIsMine: microphoneChoice(for: voice),
                        controls: VoiceArrows(voice: voice, clock: files.playhead, url: media.url,
                                              editing: editing, selected: selected) { turn in
                 files.seek(media.url, to: turn.start)
@@ -76,6 +84,7 @@ struct VoiceBadge: View {
   let media: Media
   var active = false
   var sounding = false
+  var microphoneIsMine: Binding<Bool>?
   var controls: VoiceArrows?
   @ViewState private var hovering = false
   @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -100,7 +109,7 @@ struct VoiceBadge: View {
           .font(.caption.bold()).foregroundStyle(color).frame(width: 32, height: 32)
           .background(color.opacity(0.14), in: Circle())
       } else {
-        Image(systemName: voice.name == "Микрофон" ? "mic" : "waveform").foregroundStyle(color).frame(width: 21)
+        Image(systemName: media.chatRole(for: track) == .microphone ? "mic" : "waveform").foregroundStyle(color).frame(width: 21)
       }
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 4) {
@@ -112,6 +121,13 @@ struct VoiceBadge: View {
             .opacity(showControls ? 0 : 1)
           if showControls { controls }
         }.frame(minHeight: navigable ? 32 : nil, alignment: .leading)
+        if let microphoneIsMine {
+          Picker("Реплики микрофона", selection: microphoneIsMine) {
+            Text("← Общие").tag(false)
+            Text("Мои →").tag(true)
+          }.labelsHidden().pickerStyle(.segmented)
+            .help("Общий микрофон в помещении — реплики слева. Только ваш голос — справа. Выбор действует для всех версий этой записи.")
+        }
       }
       Spacer(minLength: 0)
     }

@@ -13,6 +13,7 @@ func clockText(_ seconds: Double) -> String {
 
 enum MeetingLabel {
   static let prefix = "Jitsi · "
+  static let localName = "Вы"
   static let mix = "Микс Jitsi"
   static let backup = "Системный звук · резерв"
   static func display(_ raw: String) -> String {
@@ -24,12 +25,29 @@ struct Track: Identifiable {
   let id: Int
   let label: String
   let audio: AVAssetTrack
+
+  enum ChatRole { case microphone, localParticipant, other }
+
+  // The meeting recorder reserves this track title for the local participant.
+  // Merging a meeting with a room recording also prefixes the ordinary microphone.
+  var chatRole: ChatRole {
+    if label == MeetingLabel.prefix + MeetingLabel.localName { return .localParticipant }
+    if MeetingLabel.display(label) == "Микрофон" { return .microphone }
+    return .other
+  }
 }
 struct Media {
   let url: URL
   let duration: Double
   let asset: AVURLAsset
   let tracks: [Track]
+  let fileNumber: UInt64?
+
+  func chatRole(for track: Int?) -> Track.ChatRole {
+    guard let track, tracks.indices.contains(track) else { return .other }
+    return tracks[track].chatRole
+  }
+
   func label(for track: Track) -> String {
     let name = MeetingLabel.display(track.label).components(separatedBy: .newlines).joined(
       separator: " ")
@@ -68,6 +86,7 @@ struct Media {
     duration = d
     asset = source
     tracks = list
+    fileNumber = (try? FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber)?.uint64Value
   }
 }
 

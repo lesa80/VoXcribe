@@ -18,6 +18,16 @@ struct TranscriptExport: Codable, Equatable {
   var people = true
   var tracks = false
 
+  static func lastExport(in defaults: UserDefaults = .standard) -> Self {
+    guard let data = defaults.data(forKey: "transcriptExportOptions"),
+      let options = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+    return options
+  }
+
+  func rememberExport(in defaults: UserDefaults = .standard) {
+    defaults.set(try? JSONEncoder().encode(self), forKey: "transcriptExportOptions")
+  }
+
   private func stamp(_ ms: Int) -> String {
     clockText(Double(ms / 1000)) + String(format: format == .srt ? ",%03d" : ".%03d", ms % 1000)
   }
