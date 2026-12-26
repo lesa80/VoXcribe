@@ -1,6 +1,7 @@
 #!/bin/bash
-# Run with macOS Bash. Only the installed VoXcribe chooses the release and its digest.
+# Run with macOS Bash. The public check never needs a GitHub account.
 set -euo pipefail
+caller_path=${PATH:-}
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 077
 
@@ -46,6 +47,69 @@ cleanup() {
   rmdir "$stage" 2>/dev/null || true
 }
 
+# VoXcribe 0.19.20–0.19.25 did not distinguish a quota error from other HTTP errors.
+# Confirm the public REST quota before using a signed-in account on those versions.
+legacy_quota_exhausted() {
+  local remaining
+  remaining=$(curl -qfsS --proto '=https' --max-time 12 "https://api.github.com/rate_limit" |
+    plutil -extract resources.core.remaining raw -) || return 1
+  [[ "$remaining" == 0 ]]
+}
+
+release_via_gh() {
+  local gh result filter
+  # Locate gh on the caller's PATH (including Homebrew) without changing the
+  # restricted PATH for any other program used during installation.
+  gh=$(PATH="$caller_path:/opt/homebrew/bin:/usr/local/bin" type -P gh) || gh=
+  [[ "$gh" == /* && -x "$gh" ]] ||
+    fail "Лимит GitHub API исчерпан. GitHub CLI (gh) не найден. Повторите проверку позже."
+  export GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_HOST=github.com
+  unset GH_DEBUG
+  "$gh" auth status --hostname github.com --active >/dev/null 2>&1 ||
+    fail "Лимит GitHub API исчерпан. Проверьте вход через gh auth status --hostname github.com или повторите позже."
+  echo "Лимит GitHub API исчерпан. Проверяю выпуски через GitHub CLI…" >&2
+  # Match GitHubRelease.parse: include prereleases, skip drafts, compare numeric
+  # versions and require the exact uploaded ZIP and its SHA-256 from GitHub.
+  filter='
+    def parts: split(".") | map(tonumber);
+    [ .[] | select(.draft == false)
+      | select(.tag_name | test("^v(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}$"))
+      | .version = (.tag_name | ltrimstr("v")) ]
+    | max_by(.version | parts)
+    | if . == null then "missing"
+      elif (.version | parts) <= ("'"$installed"'" | parts) then "current"
+      else .version as $v
+        | [.assets[] | select(.state == "uploaded" and .name == ("VoXcribe-" + $v + ".zip"))][0].digest
+        | if (. // "" | test("^sha256:[0-9a-f]{64}$")) then $v + " " + ltrimstr("sha256:")
+          else "invalid" end
+      end'
+  result=$("$gh" api --hostname github.com 'repos/lesa80/VoXcribe/releases?per_page=100' --jq "$filter") ||
+    fail "GitHub CLI не смог получить список выпусков. Повторите позже."
+  case "$result" in
+    missing) fail "На GitHub пока нет опубликованных версий VoXcribe." ;;
+    invalid) fail "Нет ZIP с контрольной суммой SHA-256. Откройте страницу выпуска на GitHub." ;;
+  esac
+  printf '%s\n' "$result"
+}
+
+check_release() {
+  local response code
+  if response=$("$app/Contents/MacOS/VoXcribe" --check-update 2>&1); then
+    printf '%s\n' "$response"
+    return
+  else
+    code=$?
+  fi
+  if [[ "$code" == 75 ]] || {
+    [[ "$installed" =~ ^0\.19\.2[0-5]$ && "$response" == "GitHub не ответил на запрос. Повторите проверку позже." ]] &&
+      legacy_quota_exhausted
+  }; then
+    release_via_gh
+  else
+    fail "$response"
+  fi
+}
+
 main() {
   mode=update
   case "${1:-}" in
@@ -79,7 +143,7 @@ main() {
   (( BASH_REMATCH[1] > 0 || BASH_REMATCH[2] > 19 || (BASH_REMATCH[2] == 19 && BASH_REMATCH[3] >= 20) )) ||
     fail "Для версий до 0.19.20 скачайте обновление вручную со страницы https://github.com/lesa80/VoXcribe/releases"
   printf 'Проверяю VoXcribe %s в %s\n' "$installed" "$app"
-  info=$("$app/Contents/MacOS/VoXcribe" --check-update)
+  info=$(check_release)
   if [[ "$info" == current ]]; then echo "Новых версий нет."; return 0; fi
   [[ "$info" =~ ^([0-9]+\.[0-9]+\.[0-9]+)[[:blank:]]([a-f0-9]{64})$ ]] ||
     fail "Не удалось проверить данные выпуска."

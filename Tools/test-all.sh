@@ -10,6 +10,7 @@ trap 'rm -rf "$scratch"' EXIT
 export VOXCRIBE_DIST="$scratch/dist"
 bash build.sh
 bash Tools/test-package.sh
+bash Tools/test-update.sh
 bash Tools/test.sh
 bash Tools/test-models.sh
 models="$HOME/Library/Application Support/VoXcribe/Models"
