@@ -3,7 +3,8 @@ import AppKit
 
 struct UpdateSettings: View {
   @ObservedObject var updates: GitHubUpdates
-  @ViewState private var showingScript = false
+  @ViewState private var copied = false
+  private let command = UpdateCommand.text(app: Bundle.main.bundleURL)
 
   private var status: String {
     if updates.checking { return "Проверяем GitHub…" }
@@ -53,11 +54,33 @@ struct UpdateSettings: View {
 
     VStack(alignment: .leading, spacing: 12) {
       Label("Обновление через Терминал", systemImage: "terminal").font(.title3.bold())
-      Text("Скрипт проверит версию, скачает новый выпуск, сверит SHA-256 и сохранит резервную копию приложения.")
+      Text("Скопируйте команду, завершите запись и обработку, затем выйдите из VoXcribe через ⌘Q. Вставьте команду в Терминал и нажмите Return.")
         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      Button("Показать скрипт") { showingScript = true }.actionStyle()
+      Text(verbatim: command)
+        .font(.system(.body, design: .monospaced)).textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 16) { commandActions }
+        VStack(alignment: .leading, spacing: 12) { commandActions }
+      }
+      Text("Скрипт с GitHub обновит эту копию VoXcribe, если есть новая версия. Перед заменой он проверит SHA-256 и сохранит резервную копию.")
+        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }.padding(18).settingsPanel()
-      .sheet(isPresented: $showingScript) { UpdateScriptView() }
+  }
+
+  @ViewBuilder private var commandActions: some View {
+    Button(copied ? "Скопировано" : "Скопировать команду") {
+      NSPasteboard.general.clearContents()
+      copied = NSPasteboard.general.setString(command, forType: .string)
+    }.actionStyle(.accentColor).fixedSize()
+      .task(id: copied) {
+        guard copied else { return }
+        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        copied = false
+      }
+    Link("Скрипт на GitHub", destination: UpdateCommand.source).fixedSize()
   }
 
   private var checkButton: some View {
@@ -73,76 +96,13 @@ struct UpdateSettings: View {
   }
 }
 
-private struct UpdateScriptView: View {
-  @Environment(\.dismiss) private var dismiss
-  @ViewState private var copied = false
-  private let script = UpdateScript.text(app: Bundle.main.bundleURL)
+enum UpdateCommand {
+  // Pin the reviewed updater, while --check-update still selects the latest release.
+  private static let revision = "8d7290344451d41e4ddf9d46540c0a47a7284fcb"
+  static let source = GitHubRelease.project.appendingPathComponent("blob/\(revision)/Tools/update.sh")
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Label("Скрипт обновления", systemImage: "terminal").font(.title2.bold())
-      Text("Скопируйте скрипт, завершите запись и выйдите из VoXcribe через ⌘Q. Вставьте скрипт в Терминал и нажмите Return. Обновится эта копия приложения.")
-        .fixedSize(horizontal: false, vertical: true)
-      ScrollView([.vertical, .horizontal]) {
-        Text(verbatim: script).font(.system(.body, design: .monospaced)).textSelection(.enabled)
-          .fixedSize().padding(14)
-      }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).settingsPanel()
-      HStack {
-        Button("Закрыть") { dismiss() }.actionStyle().keyboardShortcut(.cancelAction)
-        Spacer()
-        Button(copied ? "Скопировано" : "Скопировать скрипт") {
-          NSPasteboard.general.clearContents()
-          copied = NSPasteboard.general.setString(script, forType: .string)
-        }.actionStyle(.accentColor)
-      }
-    }.padding(22).workspaceDialog(minimumWidth: 640)
-  }
-}
-
-enum UpdateScript {
   static func text(app: URL) -> String {
     let path = app.path.replacingOccurrences(of: "'", with: "'\\''")
-    return #"""
-    /bin/bash -s -- '\#(path)' <<'VOXCRIBE_UPDATE'
-    set -euo pipefail
-    export PATH=/usr/bin:/bin:/usr/sbin:/sbin
-    app=$1
-    stop() { echo "$1" >&2; exit 1; }
-    idle() {
-      if pgrep -x VoXcribe >/dev/null; then
-        stop "Сначала завершите запись и выйдите из VoXcribe через ⌘Q."
-      fi
-    }
-    idle
-    [[ -d "$app" && ! -L "$app" && -w "$(dirname "$app")" ]] || stop "Проверьте путь к приложению и права на папку."
-    info=$("$app/Contents/MacOS/VoXcribe" --check-update)
-    if [[ "$info" == current ]]; then echo "Новых версий нет."; exit 0; fi
-    read -r version sha <<< "$info"
-    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha" =~ ^[a-f0-9]{64}$ ]] || stop "Неверные данные выпуска."
-    url="https://github.com/lesa80/VoXcribe/releases/download/v$version/VoXcribe-$version.zip"
-    dir=$(mktemp -d "$(dirname "$app")/.VoXcribe-XXXXXXXX")
-    backup="$dir/previous.app.backup"
-    cleanup() {
-      if [[ -d "$backup" && ! -e "$app" ]]; then mv "$backup" "$app"; fi
-      if [[ -d "$backup" ]]; then echo "Резервная копия: $backup"; fi
-      rm -f "$dir/update.zip"
-      rmdir "$dir" 2>/dev/null || true
-    }
-    trap cleanup EXIT
-    curl -q -fL --proto '=https' --proto-redir '=https' "$url" -o "$dir/update.zip"
-    printf '%s  %s\n' "$sha" "$dir/update.zip" | shasum -a 256 -c -
-    ditto -x -k "$dir/update.zip" "$dir"
-    next="$dir/VoXcribe.app"
-    [[ -d "$next" && ! -L "$next" ]] || stop "В архиве нет приложения."
-    codesign --verify --deep --strict "$next"
-    plist="$next/Contents/Info.plist"
-    [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == app.voxcribe.macos ]] || stop "Неизвестное приложение."
-    [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "$version" ]] || stop "Версия не совпадает."
-    idle
-    mv "$app" "$backup"
-    mv "$next" "$app"
-    open "$app"
-    VOXCRIBE_UPDATE
-    """#
+    return #"(u=$(curl -qfsSL --proto '=https' https://raw.githubusercontent.com/lesa80/VoXcribe/\#(revision)/Tools/update.sh) && /bin/bash -c "$u" -- '\#(path)')"#
   }
 }

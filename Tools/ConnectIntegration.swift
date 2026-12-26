@@ -211,6 +211,12 @@ import SwiftUI
       let bad = try GitHubRelease.parse(Data(releases.replacingOccurrences(of: hash, with: "invalid").utf8))
       precondition((try? bad.updateInfo(installed: "0.19.0")) == nil)
       precondition((try? GitHubRelease.parse(Data("[]".utf8))) == nil)
+      let app = URL(fileURLWithPath: "/Applications/Мой O'Brien $HOME.app")
+      let command = UpdateCommand.text(app: app)
+      let script = UpdateCommand.source.absoluteString
+        .replacingOccurrences(of: "github.com/lesa80/VoXcribe/blob/", with: "raw.githubusercontent.com/lesa80/VoXcribe/")
+      precondition(command == #"(u=$(curl -qfsSL --proto '=https' \#(script)) && /bin/bash -c "$u" -- '/Applications/Мой O'\''Brien $HOME.app')"#)
+      print("PASS single-line updater, source link and shell quoting")
       print("PASS GitHub pre-releases, numeric comparison, tag validation, digest and downgrade guard")
     }
     let folder = URL(fileURLWithPath: CommandLine.arguments[1])
