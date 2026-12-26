@@ -62,6 +62,21 @@ struct GitHubRelease: Equatable {
     return best
   }
 
+  struct PublicQuotaExceeded: LocalizedError {
+    var errorDescription: String? { "Лимит GitHub API исчерпан. Повторите проверку позже." }
+  }
+
+  static func parseResponse(_ data: Data, response: URLResponse) throws -> Self {
+    if let http = response as? HTTPURLResponse, [403, 429].contains(http.statusCode),
+       http.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0" {
+      throw PublicQuotaExceeded()
+    }
+    guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+      throw Failure("GitHub не ответил на запрос. Повторите проверку позже.")
+    }
+    return try parse(data)
+  }
+
   static func fetch() async throws -> Self {
     let url = URL(string: "https://api.github.com/repos/lesa80/VoXcribe/releases?per_page=100")!
     var request = URLRequest(url: url, timeoutInterval: 15)
@@ -70,10 +85,7 @@ struct GitHubRelease: Equatable {
     let session = URLSession(configuration: .ephemeral)
     defer { session.finishTasksAndInvalidate() }
     let (data, response) = try await session.data(for: request)
-    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-      throw Failure("GitHub не ответил на запрос. Повторите проверку позже.")
-    }
-    return try parse(data)
+    return try parseResponse(data, response: response)
   }
 
   // The Terminal script and the title bar use the same release and version rules.
@@ -122,6 +134,8 @@ struct GitHubRelease: Equatable {
       do {
         latest = try await GitHubRelease.fetch()
         checkedAt = Date()
+      } catch let error as GitHubRelease.PublicQuotaExceeded {
+        self.error = error.localizedDescription + " Для проверки через GitHub CLI используйте команду ниже."
       } catch {
         self.error = "Не удалось проверить обновления на GitHub. Проверьте подключение и повторите попытку."
       }

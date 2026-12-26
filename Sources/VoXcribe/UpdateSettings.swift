@@ -65,7 +65,7 @@ struct UpdateSettings: View {
         HStack(spacing: 16) { commandActions }
         VStack(alignment: .leading, spacing: 12) { commandActions }
       }
-      Text("Скрипт с GitHub обновит эту копию VoXcribe, если есть новая версия. Перед заменой он проверит SHA-256 и сохранит резервную копию.")
+      Text("Если лимит запросов к GitHub исчерпан, скрипт проверит версию через GitHub CLI (gh), если вы вошли в аккаунт. Перед заменой приложения он сверит SHA-256 и сохранит резервную копию.")
         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }.padding(18).settingsPanel()
   }
@@ -98,7 +98,7 @@ struct UpdateSettings: View {
 
 enum UpdateCommand {
   // Pin the reviewed updater, while --check-update still selects the latest release.
-  private static let revision = "8d7290344451d41e4ddf9d46540c0a47a7284fcb"
+  private static let revision = "ce296b0b8bdd8bf306f91d8a1cb0ee248491ae50"
   static let source = GitHubRelease.project.appendingPathComponent("blob/\(revision)/Tools/update.sh")
 
   static func text(app: URL) -> String {

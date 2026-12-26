@@ -200,6 +200,18 @@ import SwiftUI
           {"tag_name":"v9.0.0/invalid","draft":false,"prerelease":false,"assets":[]}
         ]
         """
+      for (status, remaining, limited) in [(403, "0", true), (429, "0", true), (403, "9", false),
+                                            (500, "0", false), (429, "", false), (200, "0", false)] {
+        let response = HTTPURLResponse(url: GitHubRelease.project, statusCode: status, httpVersion: nil,
+          headerFields: ["x-ratelimit-remaining": remaining])!
+        do {
+          _ = try GitHubRelease.parseResponse(Data(releases.utf8), response: response)
+          precondition(status == 200)
+        } catch {
+          precondition(status != 200 && (error is GitHubRelease.PublicQuotaExceeded) == limited)
+        }
+      }
+      print("PASS public API quota detection, other HTTP errors and last successful request")
       let release = try GitHubRelease.parse(Data(releases.utf8))
       precondition(release.prerelease && release.newer(than: "0.19.999"))
       precondition(release.version == "0.20.10" && !release.newer(than: "0.20.10"))

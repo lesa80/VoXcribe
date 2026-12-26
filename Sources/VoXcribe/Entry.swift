@@ -11,6 +11,10 @@ import Foundation
           let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
           print(try release.updateInfo(installed: installed ?? ""))
           exit(0)
+        } catch let error as GitHubRelease.PublicQuotaExceeded {
+          // Tools/update.sh may retry through the user's authenticated GitHub CLI.
+          FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+          exit(75)
         } catch {
           FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
           exit(1)
