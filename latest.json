@@ -1,0 +1,8 @@
+{
+  "version": "0.19.27",
+  "prerelease": true,
+  "sha256": {
+    "zip": "ddfefef7cba9194aea04aae641a05eb268940f0fbf81d35f1a774fc29f37d62a",
+    "dmg": "b3dce456484fab55657381221e24f4b68a55a399fff483c7e3eff6a52136a425"
+  }
+}
