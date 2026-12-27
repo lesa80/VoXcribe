@@ -773,6 +773,7 @@ extension NSToolbarItem.Identifier {
       }
       return .terminateCancel
     }
+    guard state.updates.installBeforeQuit(in: state) else { return .terminateCancel }
     state.transcription.suspendForExit()
     Recognition.unload()
     return .terminateNow

@@ -1,10 +1,44 @@
 import AppKit
+import CryptoKit
 import AVFoundation
 import Foundation
 import SwiftUI
 
 // Compile with Tools/test-bridge.sh only. Private profile, synthetic tracks, no device input.
 @main struct Integration {
+  static func verifyAppUpdate(in folder: URL) throws {
+    let archive = folder.appendingPathComponent("update.zip")
+    let app = folder.appendingPathComponent("VoXcribe.app")
+    let sha = SHA256.hash(data: try Data(contentsOf: archive)).map { String(format: "%02x", $0) }.joined()
+    func stage(_ version: String = "0.20.0", digest: String? = nil) throws -> AppUpdate {
+      let release = GitHubRelease(version: version, prerelease: true, zip: nil, dmg: nil, checksum: digest ?? sha)
+      return try AppUpdate.prepare(archive: archive, release: release, app: app, installed: "0.19.0")
+    }
+    func version(_ url: URL) -> String? {
+      let plist = url.appendingPathComponent("Contents/Info.plist")
+      return NSDictionary(contentsOf: plist)?["CFBundleShortVersionString"] as? String
+    }
+    precondition((try? stage(digest: String(repeating: "0", count: 64))) == nil)
+    precondition((try? stage("0.18.0")) == nil && (try? stage("0.20.1")) == nil)
+    let failed = try stage()
+    do {
+      try failed.install { _, _ in throw Failure("Test restart failure") }
+      preconditionFailure("Missing rollback")
+    } catch is Failure {}
+    precondition(version(app) == "0.19.0")
+    let stale = try stage()
+    let update = try stage()
+    try update.install { target, backup in
+      precondition(version(target) == "0.20.0" && version(backup) == "0.19.0")
+    }
+    do {
+      try stale.install { _, _ in preconditionFailure("Replaced a different installation") }
+      preconditionFailure("Missing stale installation error")
+    } catch is Failure {}
+    precondition(version(app) == "0.20.0")
+    print("PASS app update, checksum and version rejection, swap, backup, rollback and concurrent replacement")
+  }
+
   static func verifyUpdateManifest() async throws {
     let hash = String(repeating: "a", count: 64)
     let dmg = String(repeating: "b", count: 64)
@@ -280,6 +314,7 @@ import SwiftUI
       print("PASS GitHub pre-releases, numeric comparison, tag validation, digest and downgrade guard")
     }
     let folder = URL(fileURLWithPath: CommandLine.arguments[1])
+    try verifyAppUpdate(in: folder)
     for address in ["*", "*.test", "http://insecure.test", "meet.test/room", "x@test", "meet.test?x"] {
       precondition((try? JitsiSite(host: address).validated()) == nil)
     }
@@ -444,7 +479,18 @@ import SwiftUI
     // Exercise the two regular inputs without creating a Recorder or touching devices.
     precondition(session.recordingCommand == .start && !session.allows(.stop))
     session.perform(.stop)
-    precondition(session.phase == .idle)
+    precondition(session.phase == .idle && session.updateBlocker == nil)
+    files.exporting = true
+    precondition(session.updateBlocker != nil)
+    files.exporting = false
+    job.phase = .running
+    precondition(session.updateBlocker != nil)
+    job.phase = .idle
+    for phase in [Phase.recording, .paused, .preparing, .saving] {
+      session.phase = phase
+      precondition(session.updateBlocker != nil)
+    }
+    print("PASS update guards during recording, saving, export and transcription")
     session.phase = .recording
     precondition(session.hasActiveRecording)
     precondition(session.recordingCommand == .pause && session.allows(.stop))

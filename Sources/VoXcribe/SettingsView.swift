@@ -9,7 +9,7 @@ struct SettingsView: View {
   @AppStorage("stopAfter") private var stopAfter = 30
   @AppStorage("settingsPage") private var page = 0
   static let updatesPage = 7
-  let updates: GitHubUpdates
+  let session: Session
   let edits: LanguageEdits
   let recordingStatus: String?
   let close: () -> Void
@@ -151,7 +151,7 @@ struct SettingsView: View {
                 case 1: automatic
                 case 2: recognition
                 case 3: ConnectSettings(meeting: meeting, columns: contentWidth >= 760).toggleStyle(.switch)
-                case Self.updatesPage: UpdateSettings(updates: updates)
+                case Self.updatesPage: UpdateSettings(updates: session.updates, session: session)
                 default: recording
                 }
               }.frame(maxWidth: .infinity, alignment: .leading).padding(3)

@@ -545,7 +545,7 @@ struct Widget: View {
       if state.showingSettings, let edits = state.settingsEdits {
         SettingsView(
           meeting: state.conference, folder: state.recordingFolder, filter: state.appFilter,
-          transcription: job, updates: state.updates, edits: edits,
+          transcription: job, session: state, edits: edits,
           recordingStatus: (state.capturing || state.busy)
             ? state.status + " · " + clockText(state.elapsed) : nil
         ) { state.closeSettings() }

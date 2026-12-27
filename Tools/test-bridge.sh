@@ -45,6 +45,16 @@ extension Recorder {
 }
 SWIFT
 swiftc -target arm64-apple-macos14.2 "$d/host.swift" -o "$bundle/Helpers/VoXcribeBridge"
+# A private, inert bundle for testing replacement without launching a second app.
+demo="$d/VoXcribe.app"
+mkdir -p "$demo/Contents/MacOS"
+cp "$bundle/Helpers/VoXcribeBridge" "$demo/Contents/MacOS/VoXcribe"
+cp Info.plist "$demo/Contents/"
+plutil -replace CFBundleShortVersionString -string 0.20.0 "$demo/Contents/Info.plist"
+codesign --force --sign - "$demo"
+ditto -c -k --keepParent "$demo" "$d/update.zip"
+plutil -replace CFBundleShortVersionString -string 0.19.0 "$demo/Contents/Info.plist"
+codesign --force --sign - "$demo"
 # Build the fixture with the real document renderer. SwiftPM resolves its C modules
 # on both Xcode and standalone Command Line Tools, whose object layouts differ.
 if [[ ! -d .build/checkouts/swift-cmark ]]; then swift package resolve; fi

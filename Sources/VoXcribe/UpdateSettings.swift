@@ -3,6 +3,7 @@ import AppKit
 
 struct UpdateSettings: View {
   @ObservedObject var updates: GitHubUpdates
+  let session: Session
   @ViewState private var copied = false
   private let command = UpdateCommand.text(app: Bundle.main.bundleURL)
 
@@ -25,15 +26,39 @@ struct UpdateSettings: View {
             .fixedSize(horizontal: false, vertical: true)
         }
       }
+      if let release = updates.latest, updates.error == nil, release.newer(than: AppFooter.version ?? "") {
+        if let stage = updates.installation {
+          HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text(stage)
+            Spacer()
+            Button("Отменить") { updates.cancelInstall() }.actionStyle()
+          }
+        } else if release.zip != nil && release.checksum != nil {
+          Button {
+            updates.install(in: session)
+          } label: {
+            Label("Обновить и перезапустить", systemImage: "arrow.down.circle.fill")
+          }.actionStyle(.accentColor).disabled(updates.checking)
+          Text("VoXcribe сохранит резервную копию приложения и откроет версию \(release.version).")
+            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else {
+          Text("Автоматическая установка недоступна. Скачайте выпуск вручную.").foregroundStyle(.secondary)
+        }
+        if let issue = updates.installIssue {
+          Text(issue).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+      }
       ViewThatFits(in: .horizontal) {
         HStack { checkButton; Spacer(); lastCheck }
         VStack(alignment: .leading, spacing: 8) { checkButton; lastCheck }
       }
       Divider()
       SettingSwitch(title: "Автоматически проверять обновления", isOn: $updates.automatic)
-      Text("При запуске и раз в сутки VoXcribe проверяет выпуски на GitHub, включая предварительные. Установка выполняется вручную.")
+      Text("При запуске и раз в сутки VoXcribe проверяет выпуски на GitHub, включая предварительные. Установка начинается только по вашей команде.")
         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }.padding(18).settingsPanel()
+      .onDisappear { updates.cancelInstall() }
 
     VStack(alignment: .leading, spacing: 12) {
       Label("Скачать с GitHub", systemImage: "arrow.down.circle").font(.title3.bold())
@@ -85,7 +110,7 @@ struct UpdateSettings: View {
 
   private var checkButton: some View {
     Button("Проверить сейчас") { updates.check() }
-      .actionStyle(.accentColor).disabled(updates.checking)
+      .actionStyle().disabled(updates.checking || updates.installation != nil)
   }
 
   @ViewBuilder private var lastCheck: some View {

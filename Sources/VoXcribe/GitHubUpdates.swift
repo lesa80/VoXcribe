@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import AppKit
 
 struct GitHubRelease: Equatable {
   static let project = URL(string: "https://github.com/lesa80/VoXcribe")!
@@ -139,6 +140,29 @@ struct GitHubRelease: Equatable {
   }
 }
 
+extension Session {
+  var updateBlocker: String? {
+    if capturing || busy || pendingSaves > 0 || pendingAutoStop != nil || meetingRecording {
+      return waiting ? "Перед обновлением отключите ожидание речи." : "Завершите запись и дождитесь её сохранения."
+    }
+    if !exports.isEmpty || recordings.exporting || recordings.deleting || recordings.merging ||
+        recordings.movieJob.busy || recordings.editing?.saving == true {
+      return "Дождитесь завершения работы с файлами."
+    }
+    if transcription.download != nil || transcription.hasBackgroundWork || transcription.phase == .preparing ||
+        transcription.phase == .running || transcription.languageWork?.task != nil {
+      return "Дождитесь завершения загрузки моделей и обработки записей."
+    }
+    if transcription.hasUnsavedEdits || settingsEdits?.unsaved == true {
+      return "Сохраните изменения в транскрипции или настройках перед обновлением."
+    }
+    if recordings.editing != nil || recordings.movieEditor != nil {
+      return "Перед обновлением завершите монтаж и вернитесь к проекту."
+    }
+    return nil
+  }
+}
+
 @MainActor final class GitHubUpdates: ObservableObject {
   @Published private(set) var latest: GitHubRelease?
   @Published private(set) var checking = false
@@ -148,6 +172,53 @@ struct GitHubRelease: Equatable {
     didSet {
       defaults.set(automatic, forKey: "automaticUpdateChecks")
       if automatic { check() }
+    }
+  }
+
+  @Published private(set) var installation: String?
+  @Published private(set) var installIssue: String?
+  private var installTask: Task<Void, Never>?
+  private var prepared: AppUpdate?
+
+  func install(in session: Session) {
+    guard !checking, installation == nil, error == nil, let release = latest,
+          let installed = AppFooter.version, release.newer(than: installed) else { return }
+    installIssue = session.updateBlocker
+    guard installIssue == nil else { return }
+    installation = "Скачиваем VoXcribe \(release.version)…"
+    installTask = Task {
+      defer { installation = nil; installTask = nil; prepared = nil }
+      do {
+        let update = try await AppUpdate.download(release, app: Bundle.main.bundleURL, installed: installed) {
+          self.installation = "Проверяем архив и подпись…"
+        }
+        try Task.checkCancellation()
+        installIssue = session.updateBlocker
+        guard installIssue == nil else { return }
+        prepared = update
+        installation = "Перезапускаем VoXcribe…"
+        NSApp.terminate(nil)
+      } catch {
+        guard !Task.isCancelled else { return }
+        installIssue = (error as? Failure)?.errorDescription ?? "Обновление не установлено. Повторите попытку или скачайте файл вручную."
+      }
+    }
+  }
+
+  func cancelInstall() {
+    if prepared == nil { installTask?.cancel() }
+  }
+
+  func installBeforeQuit(in session: Session) -> Bool {
+    guard let prepared else { return true }
+    installIssue = session.updateBlocker
+    guard installIssue == nil else { return false }
+    do {
+      try prepared.install()
+      return true
+    } catch {
+      installIssue = error.localizedDescription
+      return false
     }
   }
 
@@ -165,7 +236,8 @@ struct GitHubRelease: Equatable {
   }
 
   func check() {
-    guard !checking else { return }
+    guard !checking, installation == nil else { return }
+    installIssue = nil
     checking = true
     error = nil
     lastAttempt = Date()
