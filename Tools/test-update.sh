@@ -39,12 +39,18 @@ sed '/^main "\$@"$/d' Tools/update.sh > "$tmp/functions"
 source "$tmp/functions"
 caller_path=$tmp
 curl() {
+  if [[ "$*" == *https://raw.githubusercontent.com/lesa80/VoXcribe/main/latest.json ]]; then
+    echo manifest >> "$tmp/calls"
+    [[ -n "$manifest_data" ]] || return 22
+    printf '%s' "$manifest_data"
+    return
+  fi
   [[ "$*" == *https://api.github.com/rate_limit ]] || return 1
   printf '{"resources":{"core":{"remaining":%s}}}' "$mock_remaining"
 }
 export status=0 reply=current auth=0 api=0
 mock_remaining=0
-installed=0.19.26
+installed=0.19.27
 hash=$(printf 'a%.0s' {1..64})
 cat > "$tmp/releases" <<JSON
 [
@@ -75,12 +81,30 @@ status=75
 expect "0.20.10 $hash" auth,api
 installed=0.21.0
 expect current auth,api
+# Even when a legacy app would report an exhausted quota, a valid manifest
+# takes precedence. Never consult the API when the manifest is malformed.
+installed=0.19.26
+manifest_data='{"version":"0.20.10","prerelease":true,"sha256":{"zip":"'"$hash"'","dmg":"'"$hash"'"}}'
+expect "0.20.10 $hash" manifest
+valid=$manifest_data
+manifest_data=${valid/0.20.10/0.19.26}
+expect current manifest
+manifest_data=${valid/0.20.10/0.19.9}
+expect current manifest
+manifest_data=${valid/0.20.10/0.20.10-invalid}
+expect failed manifest
+manifest_data=${valid/$hash/bad}
+expect failed manifest
+manifest_data='{}'
+expect failed manifest
+manifest_data=
 installed=0.19.25
 status=1 reply="GitHub не ответил на запрос. Повторите проверку позже."
 mock_remaining=8
-expect failed ""
+expect failed manifest
 mock_remaining=0
-expect "0.20.10 $hash" auth,api
+expect "0.20.10 $hash" manifest,auth,api
+installed=0.19.27
 status=75 auth=1
 expect failed auth
 auth=0 api=1
@@ -91,4 +115,4 @@ expect failed auth,api
 # Ensure the missing CLI case is isolated even if Homebrew is present.
 type() { return 1; }
 expect failed ""
-echo "PASS public update, quota, legacy check, gh login, release selection and checksum errors"
+echo "PASS latest.json, public update, quota, legacy check, gh login, release selection and checksum errors"

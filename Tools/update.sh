@@ -68,7 +68,7 @@ release_via_gh() {
   "$gh" auth status --hostname github.com --active >/dev/null 2>&1 ||
     fail "Лимит GitHub API исчерпан. Проверьте вход через gh auth status --hostname github.com или повторите позже."
   echo "Лимит GitHub API исчерпан. Проверяю выпуски через GitHub CLI…" >&2
-  # Match GitHubRelease.parse: include prereleases, skip drafts, compare numeric
+  # Match the fallback in GitHubRelease.parse: include prereleases, skip drafts, compare numeric
   # versions and require the exact uploaded ZIP and its SHA-256 from GitHub.
   filter='
     def parts: split(".") | map(tonumber);
@@ -92,8 +92,28 @@ release_via_gh() {
   printf '%s\n' "$result"
 }
 
+# Versions before 0.19.27 only know the releases API. Read the same manifest
+# here for these clients. Newer apps share one Swift parser with the UI.
+read_manifest() {
+  jq -ers --arg installed "$installed" '
+    def parts: split(".") | map(tonumber);
+    def digest: type == "string" and test("\\A[0-9a-f]{64}\\z");
+    if length != 1 then error("expected one manifest") else .[0] end
+    | if (.version | type == "string" and test("\\A(0|[1-9][0-9]{0,8})([.](0|[1-9][0-9]{0,8})){2}\\z"))
+          and (.prerelease | type == "boolean") and (.sha256.zip | digest) and (.sha256.dmg | digest)
+      then if (.version | parts) > ($installed | parts) then .version + " " + .sha256.zip
+           else "current" end
+      else error("invalid manifest") end'
+}
+
 check_release() {
-  local response code
+  local response code manifest
+  if [[ "$installed" =~ ^0\.19\.2[0-6]$ ]] && type -P jq >/dev/null &&
+     manifest=$(curl -qfsS --proto '=https' --max-time 12 --max-filesize 16384 \
+       'https://raw.githubusercontent.com/lesa80/VoXcribe/main/latest.json'); then
+    read_manifest <<< "$manifest" 2>/dev/null || fail "Неверные данные latest.json. Обновление отменено."
+    return
+  fi
   if response=$("$app/Contents/MacOS/VoXcribe" --check-update 2>&1); then
     printf '%s\n' "$response"
     return
