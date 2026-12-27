@@ -65,7 +65,7 @@ struct UpdateSettings: View {
         HStack(spacing: 16) { commandActions }
         VStack(alignment: .leading, spacing: 12) { commandActions }
       }
-      Text("Если лимит запросов к GitHub исчерпан, скрипт проверит версию через GitHub CLI (gh), если вы вошли в аккаунт. Перед заменой приложения он сверит SHA-256 и сохранит резервную копию.")
+      Text("Скрипт получит версию из latest.json на GitHub, проверит SHA-256 архива и сохранит резервную копию. Если файл недоступен, скрипт проверит выпуски через GitHub API и при исчерпании лимита попробует использовать авторизованный GitHub CLI.")
         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }.padding(18).settingsPanel()
   }
@@ -98,7 +98,7 @@ struct UpdateSettings: View {
 
 enum UpdateCommand {
   // Pin the reviewed updater, while --check-update still selects the latest release.
-  private static let revision = "ce296b0b8bdd8bf306f91d8a1cb0ee248491ae50"
+  private static let revision = "eb16c96b9e615745c2677fc25821b76788f5ef13"
   static let source = GitHubRelease.project.appendingPathComponent("blob/\(revision)/Tools/update.sh")
 
   static func text(app: URL) -> String {

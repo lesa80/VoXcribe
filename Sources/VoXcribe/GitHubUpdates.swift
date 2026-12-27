@@ -4,6 +4,7 @@ import Combine
 struct GitHubRelease: Equatable {
   static let project = URL(string: "https://github.com/lesa80/VoXcribe")!
   static let releases = project.appendingPathComponent("releases")
+  static let manifestURL = URL(string: "https://raw.githubusercontent.com/lesa80/VoXcribe/main/latest.json")!
   let version: String
   let prerelease: Bool
   let zip: URL?
@@ -34,6 +35,33 @@ struct GitHubRelease: Equatable {
   func newer(than installed: String) -> Bool {
     guard let local = Self.numbers(installed), let remote = Self.numbers(version) else { return false }
     return local.lexicographicallyPrecedes(remote)
+  }
+
+  private struct Manifest: Decodable {
+    struct Checksums: Decodable {
+      let zip: String
+      let dmg: String
+    }
+    let version: String
+    let prerelease: Bool
+    let sha256: Checksums
+  }
+
+  struct InvalidManifest: LocalizedError {
+    var errorDescription: String? { "Неверные данные в latest.json. Проверьте обновления позже." }
+  }
+
+  static func parseManifest(_ data: Data) throws -> Self {
+    guard data.count <= 16384, let info = try? JSONDecoder().decode(Manifest.self, from: data),
+          let parts = numbers(info.version), parts.allSatisfy({ $0 < 1_000_000_000 }),
+          [info.sha256.zip, info.sha256.dmg].allSatisfy({
+            $0.range(of: #"\A[0-9a-f]{64}\z"#, options: .regularExpression) != nil
+          }) else { throw InvalidManifest() }
+    let base = releases.appendingPathComponent("download/v" + info.version)
+    let name = "VoXcribe-" + info.version
+    return Self(version: info.version, prerelease: info.prerelease,
+      zip: base.appendingPathComponent(name + ".zip"), dmg: base.appendingPathComponent(name + ".dmg"),
+      checksum: info.sha256.zip)
   }
 
   static func parse(_ data: Data) throws -> Self {
@@ -78,13 +106,25 @@ struct GitHubRelease: Equatable {
   }
 
   static func fetch() async throws -> Self {
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.finishTasksAndInvalidate() }
+    return try await fetch { try await session.data(for: $0) }
+  }
+
+  static func fetch(using load: (URLRequest) async throws -> (Data, URLResponse)) async throws -> Self {
+    let manifest = URLRequest(url: manifestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+    let result = try? await load(manifest)
+    try Task.checkCancellation()
+    // Only fall back on transport or HTTP failure. Never ignore a malformed manifest.
+    if let (data, response) = result, (response as? HTTPURLResponse)?.statusCode == 200 {
+      return try parseManifest(data)
+    }
+
     let url = URL(string: "https://api.github.com/repos/lesa80/VoXcribe/releases?per_page=100")!
     var request = URLRequest(url: url, timeoutInterval: 15)
     request.setValue("VoXcribe", forHTTPHeaderField: "User-Agent")
     request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-    let session = URLSession(configuration: .ephemeral)
-    defer { session.finishTasksAndInvalidate() }
-    let (data, response) = try await session.data(for: request)
+    let (data, response) = try await load(request)
     return try parseResponse(data, response: response)
   }
 
@@ -134,6 +174,9 @@ struct GitHubRelease: Equatable {
       do {
         latest = try await GitHubRelease.fetch()
         checkedAt = Date()
+      } catch let error as GitHubRelease.InvalidManifest {
+        latest = nil
+        self.error = error.localizedDescription
       } catch let error as GitHubRelease.PublicQuotaExceeded {
         self.error = error.localizedDescription + " Для проверки через GitHub CLI используйте команду ниже."
       } catch {

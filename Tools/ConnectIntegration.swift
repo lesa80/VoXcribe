@@ -5,6 +5,54 @@ import SwiftUI
 
 // Compile with Tools/test-bridge.sh only. Private profile, synthetic tracks, no device input.
 @main struct Integration {
+  static func verifyUpdateManifest() async throws {
+    let hash = String(repeating: "a", count: 64)
+    let dmg = String(repeating: "b", count: 64)
+    let json = #"{"version":"0.20.10","prerelease":true,"sha256":{"zip":"\#(hash)","dmg":"\#(dmg)"}}"#
+    let url = GitHubRelease.manifestURL
+    let ok = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+    var calls = 0
+    let release = try await GitHubRelease.fetch { request in
+      calls += 1
+      precondition(request.url == url)
+      return (Data(json.utf8), ok)
+    }
+    precondition(calls == 1 && release.prerelease)
+    precondition((try? release.updateInfo(installed: "0.20.9")) == "0.20.10 " + hash)
+    precondition((try? release.updateInfo(installed: "0.21.0")) == "current")
+    precondition(release.zip?.absoluteString == "https://github.com/lesa80/VoXcribe/releases/download/v0.20.10/VoXcribe-0.20.10.zip")
+    precondition(release.dmg?.lastPathComponent == "VoXcribe-0.20.10.dmg")
+    for malformed in ["{}", json + json, json + String(repeating: " ", count: 16384),
+                      json.replacingOccurrences(of: "0.20.10", with: "0.20.10/../file"),
+                      json.replacingOccurrences(of: "0.20.10", with: "0.020.10"),
+                      json.replacingOccurrences(of: "true", with: "1"),
+                      json.replacingOccurrences(of: hash, with: "invalid"),
+                      json.replacingOccurrences(of: dmg, with: "")] {
+      do {
+        _ = try await GitHubRelease.fetch { request in
+          precondition(request.url == url)
+          return (Data(malformed.utf8), ok)
+        }
+        preconditionFailure("Invalid manifest accepted")
+      } catch is GitHubRelease.InvalidManifest {}
+    }
+    for offline in [false, true] {
+      calls = 0
+      let fallback = try await GitHubRelease.fetch { request in
+        calls += 1
+        if request.url == url {
+          if offline { throw URLError(.timedOut) }
+          return (Data(), HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+        }
+        precondition(request.url?.host == "api.github.com")
+        let releases = #"[{"tag_name":"v0.20.9","draft":false,"prerelease":true,"assets":[]}]"#
+        return (Data(releases.utf8), ok)
+      }
+      precondition(calls == 2 && fallback.version == "0.20.9")
+    }
+    print("PASS latest.json single request, asset URLs, invalid data, HTTP and network fallback")
+  }
+
   @MainActor static func verifyMicrophoneReplies(in folder: URL) async throws {
     let suite = "MicrophoneTest.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
@@ -1072,6 +1120,7 @@ import SwiftUI
             print("PASS MP4 decode, speaker, local/remote cameras, bounded presentation and journal offsets")
             let project = try await MovieProject.load(latest)
             var selection = project.initial
+            try await verifyUpdateManifest()
             try await verifyMicrophoneReplies(in: folder)
             let defaults = project.lanes.filter { selection.enabled.contains($0.id) }
             precondition(!defaults.isEmpty && defaults.allSatisfy { $0.kind == .screen || $0.kind == .speaker })
