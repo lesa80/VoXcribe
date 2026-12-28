@@ -50,6 +50,11 @@ install_voxcribe() {
         return 1
       fi
     done
+    if [[ -e "$target/Contents/Resources/LocalSigning.id" ]]; then
+      /bin/bash -p "$target/Contents/Resources/local-sign.sh" "$target" "$next"
+    elif [[ "${1:-}" == --enable-local ]]; then
+      /bin/bash -p "$signer" --enable "$next"
+    fi
     mv "$target" "$stage/active"
     mv "$next" "$target"
     # Preserve the previous version when rebuilding the same build number.
@@ -60,6 +65,7 @@ install_voxcribe() {
       mv "$stage/active" "$stage/retired"
     fi
   else
+    if [[ "${1:-}" == --enable-local ]]; then /bin/bash -p "$signer" --enable "$next"; fi
     mv "$next" "$target"
   fi
 }

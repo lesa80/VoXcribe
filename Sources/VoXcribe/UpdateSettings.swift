@@ -53,6 +53,11 @@ struct UpdateSettings: View {
         HStack { checkButton; Spacer(); lastCheck }
         VStack(alignment: .leading, spacing: 8) { checkButton; lastCheck }
       }
+      if AppUpdate.usesLocalSigning(Bundle.main.bundleURL) {
+        Label("Локальная подпись включена", systemImage: "signature").font(.headline)
+        Text("После проверки архива VoXcribe подпишет обновление вашим ключом из Связки ключей. При недоступном ключе установка остановится.")
+          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
       Divider()
       SettingSwitch(title: "Автоматически проверять обновления", isOn: $updates.automatic)
       Text("VoXcribe проверяет выпуски GitHub при запуске, раз в сутки и при открытии этого раздела. Учитываются и предварительные версии. Установка начинается только по вашей команде.")
@@ -74,7 +79,9 @@ struct UpdateSettings: View {
       } else {
         Link("Последние выпуски", destination: GitHubRelease.releases)
       }
-      Text("Завершите запись и выйдите из VoXcribe через ⌘Q. Откройте DMG или распакуйте ZIP и замените приложение в папке «Программы».")
+      Text(AppUpdate.usesLocalSigning(Bundle.main.bundleURL)
+        ? "Ручная замена приложения из DMG или ZIP уберёт локальную подпись. Для её сохранения используйте кнопку обновления или команду ниже."
+        : "Завершите запись и выйдите из VoXcribe через ⌘Q. Откройте DMG или распакуйте ZIP и замените приложение в папке «Программы».")
         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }.padding(18).settingsPanel()
 
@@ -106,7 +113,13 @@ struct UpdateSettings: View {
         do { try await Task.sleep(for: .seconds(2)) } catch { return }
         copied = false
       }
-    Link("Скрипт на GitHub", destination: UpdateCommand.source).fixedSize()
+    if AppUpdate.usesLocalSigning(Bundle.main.bundleURL) {
+      Button("Показать скрипт") {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/update.sh")])
+      }.actionStyle()
+    } else {
+      Link("Скрипт на GitHub", destination: UpdateCommand.source).fixedSize()
+    }
   }
 
   private var checkButton: some View {
@@ -124,11 +137,14 @@ struct UpdateSettings: View {
 
 enum UpdateCommand {
   // Pin the reviewed updater, while --check-update still selects the latest release.
-  private static let revision = "eb16c96b9e615745c2677fc25821b76788f5ef13"
+  private static let revision = "098876a497d975d77f17ade73eed1e53dddc9b92"
   static let source = GitHubRelease.project.appendingPathComponent("blob/\(revision)/Tools/update.sh")
 
   static func text(app: URL) -> String {
     let path = app.path.replacingOccurrences(of: "'", with: "'\\''")
+    if AppUpdate.usesLocalSigning(app) {
+      return #"/bin/bash -p '\#(path)/Contents/Resources/update.sh' '\#(path)'"#
+    }
     return #"(u=$(curl -qfsSL --proto '=https' https://raw.githubusercontent.com/lesa80/VoXcribe/\#(revision)/Tools/update.sh) && /bin/bash -c "$u" -- '\#(path)')"#
   }
 }

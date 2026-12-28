@@ -4,6 +4,11 @@ import Foundation
 @main struct Entry {
   static func main() {
     let args = CommandLine.arguments
+    if args.dropFirst() == ["--check-screen-access"] {
+      // Preflight only. Never request access or capture screen contents here.
+      print(CGPreflightScreenCaptureAccess() ? "granted" : "not-granted")
+      return
+    }
     if args.dropFirst() == ["--check-update"] {
       Task.detached {
         do {

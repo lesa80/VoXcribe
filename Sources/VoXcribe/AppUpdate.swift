@@ -77,7 +77,18 @@ final class AppUpdate {
     try verifyInfo(update.next, version: release.version)
     try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", update.next.path],
             failure: "Не удалось проверить подпись новой версии.")
+    if usesLocalSigning(app) {
+      try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path],
+              failure: "Не удалось проверить установленную копию VoXcribe.")
+      let signer = app.appendingPathComponent("Contents/Resources/local-sign.sh")
+      try run("/bin/bash", ["-p", signer.path, app.path, update.next.path],
+              failure: "Не удалось подтвердить локальную подпись. Проверьте ключ VoXcribe Local Signing. Приложение не заменено.")
+    }
     return update
+  }
+
+  static func usesLocalSigning(_ app: URL) -> Bool {
+    FileManager.default.fileExists(atPath: app.appendingPathComponent("Contents/Resources/LocalSigning.id").path)
   }
 
   private static func verifyInfo(_ bundle: URL, version: String) throws {

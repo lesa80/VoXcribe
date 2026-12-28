@@ -35,6 +35,8 @@ def main():
         raise SystemExit("В latest.json уже указана более новая версия.")
     tag = "v" + version
     folder = Path(sys.argv[1]) if len(sys.argv) == 2 else ROOT / "dist"
+    if len(sys.argv) == 1 and (folder / "VoXcribe.app/Contents/Resources/LocalSigning.id").exists():
+        folder = folder / "packages"
     release = json.loads(subprocess.check_output([
         "gh", "api", "--hostname", "github.com", "repos/lesa80/VoXcribe/releases/tags/" + tag
     ]))

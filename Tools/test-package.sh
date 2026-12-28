@@ -4,6 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source Tools/release.sh
 out="${VOXCRIBE_DIST:-$PWD/dist}"
+if [[ -z "${VOXCRIBE_DIST:-}" && -f "$out/VoXcribe.app/Contents/Resources/LocalSigning.id" ]]; then
+  out="$out/packages"
+fi
 version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
 zip="$out/VoXcribe-$version.zip"
 updater="$out/Update-VoXcribe.command"

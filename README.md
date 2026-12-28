@@ -6,7 +6,7 @@
 
 **[Запись экрана](Docs/Guide.md#запись-экрана)**. Выберите дисплей или окно, добавьте звук приложения и микрофон. После остановки VoXcribe соберёт MP4 со звуком и сохранит исходники для монтажа.
 
-**[Скачать 0.21.0 для macOS](https://github.com/lesa80/VoXcribe/releases/tag/v0.21.0)** · [DMG](https://github.com/lesa80/VoXcribe/releases/download/v0.21.0/VoXcribe-0.21.0.dmg) · [ZIP](https://github.com/lesa80/VoXcribe/releases/download/v0.21.0/VoXcribe-0.21.0.zip) · macOS 14.2 и новее · [MIT](LICENSE)
+**[Скачать 0.21.1 для macOS](https://github.com/lesa80/VoXcribe/releases/tag/v0.21.1)** · [DMG](https://github.com/lesa80/VoXcribe/releases/download/v0.21.1/VoXcribe-0.21.1.dmg) · [ZIP](https://github.com/lesa80/VoXcribe/releases/download/v0.21.1/VoXcribe-0.21.1.zip) · macOS 14.2 и новее · [MIT](LICENSE)
 
 [Быстрый старт](#быстрый-старт) · [Обновление](#обновление-одной-командой) · [Транскрипция](#транскрипция) · [Документы](#документы-и-словари) · [Jitsi Meet](#jitsi-meet-и-монтаж) · [Руководство](Docs/Guide.md) · [История версий](CHANGELOG.md)
 
@@ -47,13 +47,15 @@
 
 ## Обновление одной командой
 
+**Для локально подписанной копии с версии 0.21.1** используйте кнопку или команду из «Настройки → Обновления». Команда ниже предназначена для обычной установки. [Настройка локальной подписи](Docs/Development.md#локальная-подпись).
+
 Для VoXcribe 0.19.20 и новее. Завершите запись и обработку, выйдите из приложения через ⌘Q и выполните в Терминале без `sudo` одну команду.
 
 ```bash
-(u=$(curl -qfsSL --proto '=https' https://raw.githubusercontent.com/lesa80/VoXcribe/eb16c96b9e615745c2677fc25821b76788f5ef13/Tools/update.sh) && /bin/bash -c "$u" --)
+(u=$(curl -qfsSL --proto '=https' https://raw.githubusercontent.com/lesa80/VoXcribe/098876a497d975d77f17ade73eed1e53dddc9b92/Tools/update.sh) && /bin/bash -c "$u" --)
 ```
 
-Команда загружает [скрипт из фиксированного коммита](https://github.com/lesa80/VoXcribe/blob/eb16c96b9e615745c2677fc25821b76788f5ef13/Tools/update.sh). Номер версии и контрольные суммы берутся из [latest.json](https://raw.githubusercontent.com/lesa80/VoXcribe/main/latest.json). Обычная проверка не расходует лимит GitHub API. Скрипт проверяет SHA-256 архива, локальную подпись, идентификатор и версию приложения. После замены он показывает путь к резервной копии и открывает VoXcribe. Если обновлений нет, приложение остаётся без изменений.
+Команда загружает [скрипт из фиксированного коммита](https://github.com/lesa80/VoXcribe/blob/098876a497d975d77f17ade73eed1e53dddc9b92/Tools/update.sh). Номер версии и контрольные суммы берутся из [latest.json](https://raw.githubusercontent.com/lesa80/VoXcribe/main/latest.json). Обычная проверка не расходует лимит GitHub API. Скрипт проверяет SHA-256 архива, локальную подпись, идентификатор и версию приложения. После замены он показывает путь к резервной копии и открывает VoXcribe. Если обновлений нет, приложение остаётся без изменений.
 
 Если файл недоступен, VoXcribe запросит выпуски через GitHub API. При исчерпании лимита скрипт повторит запрос через [GitHub CLI](https://cli.github.com/), если `gh` установлен и вы вошли в аккаунт на github.com. Для обычной проверки вход не требуется. Для версий 0.19.20–0.19.26 используйте команду с этой страницы. На этих версиях скрипт читает JSON через системный `jq`, если он доступен.
 

@@ -5,6 +5,10 @@ cd "$(dirname "$0")/.."
 source Tools/release.sh
 name="VoXcribe-$(plutil -extract CFBundleShortVersionString raw Info.plist)"
 out="${VOXCRIBE_DIST:-$PWD/dist}"
+if [[ -z "${VOXCRIBE_DIST:-}" && -f "$out/VoXcribe.app/Contents/Resources/LocalSigning.id" ]]; then
+  out="$out/packages"
+fi
+[[ ! -e "$out/VoXcribe.app/Contents/Resources/LocalSigning.id" ]] || exit 1
 python3 Tools/check-privacy.py --archive "$out/$name.zip"
 cd "$out"
 tmp=$(mktemp -d "$PWD/.image.XXXXXX")

@@ -22,7 +22,7 @@ checks = {
 rules = [(label, re.compile(pattern)) for label, pattern in checks.items()]
 private_file = re.compile(
     r"(?i)(?:^|/)(?:\.env(?:\..*)?|id_(?:rsa|ed25519)|\.netrc|\.npmrc|\.DS_Store|"
-    r"credentials\.json|__MACOSX)(?:/|$)|"
+    r"credentials\.json|LocalSigning\.id|__MACOSX)(?:/|$)|"
     r"\.(?:p8|key|pem|p12|pfx|mobileprovision|provisionprofile|log|transcript\.json|jitsi\.json|sqlite.*|"
     r"pcm|m4a|mp3|wav|aac|flac|aiff?|caf|mp4|mov|webm|ogg|opus|mkv)$")
 # The release has its own binaries. Keep exceptions for source assets explicit.
