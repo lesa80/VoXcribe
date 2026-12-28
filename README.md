@@ -4,9 +4,9 @@
 
 Найдите реплику в разговоре, послушайте её в записи и сверьте с протоколом. В VoXcribe аудио, видео, транскрипции и документы одной встречи собраны в проекте. Общий плеер сохраняет позицию и скорость, когда вы переходите между материалами.
 
-**[Запись экрана в версии 0.20.0](Docs/Guide.md#запись-экрана)**. Выберите дисплей или окно, добавьте звук приложения и микрофон. После остановки VoXcribe соберёт MP4 со звуком и сохранит исходники для монтажа.
+**[Запись экрана](Docs/Guide.md#запись-экрана)**. Выберите дисплей или окно, добавьте звук приложения и микрофон. После остановки VoXcribe соберёт MP4 со звуком и сохранит исходники для монтажа.
 
-**[Скачать 0.20.0 для macOS](https://github.com/lesa80/VoXcribe/releases/tag/v0.20.0)** · [DMG](https://github.com/lesa80/VoXcribe/releases/download/v0.20.0/VoXcribe-0.20.0.dmg) · [ZIP](https://github.com/lesa80/VoXcribe/releases/download/v0.20.0/VoXcribe-0.20.0.zip) · macOS 14.2 и новее · [MIT](LICENSE)
+**[Скачать 0.20.1 для macOS](https://github.com/lesa80/VoXcribe/releases/tag/v0.20.1)** · [DMG](https://github.com/lesa80/VoXcribe/releases/download/v0.20.1/VoXcribe-0.20.1.dmg) · [ZIP](https://github.com/lesa80/VoXcribe/releases/download/v0.20.1/VoXcribe-0.20.1.zip) · macOS 14.2 и новее · [MIT](LICENSE)
 
 [Быстрый старт](#быстрый-старт) · [Обновление](#обновление-одной-командой) · [Транскрипция](#транскрипция) · [Документы](#документы-и-словари) · [Jitsi Meet](#jitsi-meet-и-монтаж) · [Руководство](Docs/Guide.md) · [История версий](CHANGELOG.md)
 

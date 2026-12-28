@@ -1,4 +1,4 @@
-# Руководство VoXcribe 0.20.0 для macOS
+# Руководство VoXcribe 0.20.1 для macOS
 
 [Начало работы](../README.md) · [Сборка и проверка](Development.md) · [Встречи Jitsi Meet](../Browser/README.md)
 

@@ -7,7 +7,7 @@ struct FileRow: View {
   let clip: Clip
   var openProject: (() -> Void)?
   var over: Bool { m.hover == clip.id }
-  var selected: Bool { m.selection.contains(clip.id) }
+  var selected: Bool { !m.showingLive && m.selection.contains(clip.id) }
   var playing: Bool { m.playing == clip.id }
   var body: some View {
     HStack(spacing: 8) {
@@ -90,6 +90,7 @@ struct FileRow: View {
         selected ? Color.blue.opacity(0.13) : (over ? .primary.opacity(0.045) : .clear),
         in: RoundedRectangle(cornerRadius: 13)
       )
+      .accessibilityAddTraits(selected ? .isSelected : [])
       .help(clip.id.path).onTapGesture {
         if job.applyReply() {
           m.select(clip)
