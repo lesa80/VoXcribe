@@ -1,8 +1,8 @@
 {
-  "version": "0.19.28",
+  "version": "0.20.0",
   "prerelease": true,
   "sha256": {
-    "zip": "291d252e486e3d6f16b126b4cf466067db3c8151c6dfdfb2dd70ed6ff372d4eb",
-    "dmg": "f2b426a19409964bafb447d65f3bf32b7d35adc38e83099acdd6fd52d562f427"
+    "zip": "3f276051e6abd226c3df30b6c6f4b0fbdb168c5f273a3ccccb3e33bde2625f12",
+    "dmg": "2eb09227c2f23b8a98d5e23729e7b05a974f78fd0e3c586d0eb6a45eb3de373e"
   }
 }
