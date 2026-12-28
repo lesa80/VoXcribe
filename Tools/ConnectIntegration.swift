@@ -39,19 +39,53 @@ import SwiftUI
     print("PASS app update, checksum and version rejection, swap, backup, rollback and concurrent replacement")
   }
 
-  static func verifyUpdateManifest() async throws {
+  @MainActor static func verifyUpdateManifest() async throws {
     let hash = String(repeating: "a", count: 64)
     let dmg = String(repeating: "b", count: 64)
     let json = #"{"version":"0.20.10","prerelease":true,"sha256":{"zip":"\#(hash)","dmg":"\#(dmg)"}}"#
     let url = GitHubRelease.manifestURL
     let ok = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+    func isManifest(_ request: URLRequest) -> Bool {
+      request.url?.absoluteString.split(separator: "?").first == url.absoluteString[...]
+    }
     var calls = 0
+    var firstURL: URL?
     let release = try await GitHubRelease.fetch { request in
       calls += 1
-      precondition(request.url == url)
+      precondition(isManifest(request))
+      precondition(request.value(forHTTPHeaderField: "Cache-Control") == "no-cache")
+      firstURL = request.url
       return (Data(json.utf8), ok)
     }
     precondition(calls == 1 && release.prerelease)
+    _ = try await GitHubRelease.fetch { request in
+      precondition(isManifest(request) && request.url != firstURL)
+      return (Data(json.utf8), ok)
+    }
+    let suite = "VoXcribeUpdateTest.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var checks = 0
+    let updates = GitHubUpdates(defaults: defaults) {
+      checks += 1
+      let version = checks == 1 ? "0.20.0" : "0.20.1"
+      return try GitHubRelease.parseManifest(Data(json.replacingOccurrences(of: "0.20.10", with: version).utf8))
+    }
+    updates.checkIfDue()
+    while updates.checking { await Task.yield() }
+    precondition(updates.latest?.version == "0.20.0")
+    updates.checkIfDue()
+    precondition(!updates.checking)
+    updates.checkIfDue(openingSettings: true)
+    while updates.checking { await Task.yield() }
+    precondition(checks == 2 && updates.latest?.newer(than: "0.20.0") == true)
+    updates.automatic = false
+    updates.checkIfDue(openingSettings: true)
+    precondition(!updates.checking)
+    updates.check()
+    while updates.checking { await Task.yield() }
+    precondition(checks == 3)
+    print("PASS fresh manifest, settings refresh, daily interval, opt-out and manual check")
     precondition((try? release.updateInfo(installed: "0.20.9")) == "0.20.10 " + hash)
     precondition((try? release.updateInfo(installed: "0.21.0")) == "current")
     precondition(release.zip?.absoluteString == "https://github.com/lesa80/VoXcribe/releases/download/v0.20.10/VoXcribe-0.20.10.zip")
@@ -64,7 +98,7 @@ import SwiftUI
                       json.replacingOccurrences(of: dmg, with: "")] {
       do {
         _ = try await GitHubRelease.fetch { request in
-          precondition(request.url == url)
+          precondition(isManifest(request))
           return (Data(malformed.utf8), ok)
         }
         preconditionFailure("Invalid manifest accepted")
@@ -74,7 +108,7 @@ import SwiftUI
       calls = 0
       let fallback = try await GitHubRelease.fetch { request in
         calls += 1
-        if request.url == url {
+        if isManifest(request) {
           if offline { throw URLError(.timedOut) }
           return (Data(), HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!)
         }

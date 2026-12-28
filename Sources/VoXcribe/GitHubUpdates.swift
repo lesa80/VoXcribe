@@ -113,7 +113,10 @@ struct GitHubRelease: Equatable {
   }
 
   static func fetch(using load: (URLRequest) async throws -> (Data, URLResponse)) async throws -> Self {
-    let manifest = URLRequest(url: manifestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+    // The raw GitHub URL can serve a cached release for five minutes, including after a manual retry.
+    let freshURL = manifestURL.appending(queryItems: [URLQueryItem(name: "check", value: UUID().uuidString)])
+    var manifest = URLRequest(url: freshURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+    manifest.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
     let result = try? await load(manifest)
     try Task.checkCancellation()
     // Only fall back on transport or HTTP failure. Never ignore a malformed manifest.
@@ -224,14 +227,17 @@ extension Session {
 
   private let defaults: UserDefaults
   private var lastAttempt: Date?
-  init(defaults: UserDefaults = .standard) {
+  private let fetchRelease: () async throws -> GitHubRelease
+
+  init(defaults: UserDefaults = .standard, fetchRelease: @escaping () async throws -> GitHubRelease = GitHubRelease.fetch) {
     self.defaults = defaults
+    self.fetchRelease = fetchRelease
     automatic = defaults.object(forKey: "automaticUpdateChecks") as? Bool ?? true
   }
 
-  func checkIfDue() {
+  func checkIfDue(openingSettings: Bool = false) {
     guard automatic else { return }
-    if let lastAttempt, Date().timeIntervalSince(lastAttempt) < (error == nil ? 86400 : 3600) { return }
+    if !openingSettings, let lastAttempt, Date().timeIntervalSince(lastAttempt) < (error == nil ? 86400 : 3600) { return }
     check()
   }
 
@@ -244,7 +250,7 @@ extension Session {
     Task {
       defer { checking = false }
       do {
-        latest = try await GitHubRelease.fetch()
+        latest = try await fetchRelease()
         checkedAt = Date()
       } catch let error as GitHubRelease.InvalidManifest {
         latest = nil

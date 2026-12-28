@@ -6,7 +6,7 @@
 
 **[Запись экрана](Docs/Guide.md#запись-экрана)**. Выберите дисплей или окно, добавьте звук приложения и микрофон. После остановки VoXcribe соберёт MP4 со звуком и сохранит исходники для монтажа.
 
-**[Скачать 0.20.1 для macOS](https://github.com/lesa80/VoXcribe/releases/tag/v0.20.1)** · [DMG](https://github.com/lesa80/VoXcribe/releases/download/v0.20.1/VoXcribe-0.20.1.dmg) · [ZIP](https://github.com/lesa80/VoXcribe/releases/download/v0.20.1/VoXcribe-0.20.1.zip) · macOS 14.2 и новее · [MIT](LICENSE)
+**[Скачать 0.20.2 для macOS](https://github.com/lesa80/VoXcribe/releases/tag/v0.20.2)** · [DMG](https://github.com/lesa80/VoXcribe/releases/download/v0.20.2/VoXcribe-0.20.2.dmg) · [ZIP](https://github.com/lesa80/VoXcribe/releases/download/v0.20.2/VoXcribe-0.20.2.zip) · macOS 14.2 и новее · [MIT](LICENSE)
 
 [Быстрый старт](#быстрый-старт) · [Обновление](#обновление-одной-командой) · [Транскрипция](#транскрипция) · [Документы](#документы-и-словари) · [Jitsi Meet](#jitsi-meet-и-монтаж) · [Руководство](Docs/Guide.md) · [История версий](CHANGELOG.md)
 

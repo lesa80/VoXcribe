@@ -55,9 +55,10 @@ struct UpdateSettings: View {
       }
       Divider()
       SettingSwitch(title: "Автоматически проверять обновления", isOn: $updates.automatic)
-      Text("При запуске и раз в сутки VoXcribe проверяет выпуски на GitHub, включая предварительные. Установка начинается только по вашей команде.")
+      Text("VoXcribe проверяет выпуски GitHub при запуске, раз в сутки и при открытии этого раздела. Учитываются и предварительные версии. Установка начинается только по вашей команде.")
         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }.padding(18).settingsPanel()
+      .onAppear { updates.checkIfDue(openingSettings: true) }
       .onDisappear { updates.cancelInstall() }
 
     VStack(alignment: .leading, spacing: 12) {
