@@ -38,7 +38,7 @@ struct AudioClip {
   let started: Date
   let directory: URL
   var verifier: SpeechVerifier?
-  func save() async throws -> URL? {
+  func save(keepSource: Bool = false) async throws -> URL? {
     if let verifier, try await !verifier.verify(folder) {
       // This UUID directory belongs only to this automatic recording.
       guard UUID(uuidString: folder.lastPathComponent) != nil else {
@@ -50,12 +50,13 @@ struct AudioClip {
     let file = try await Export(
       folder: folder, destination: .automatic(started, directory: directory)
     ).save()
-    try? FileManager.default.removeItem(at: folder)
+    if !keepSource { try? FileManager.default.removeItem(at: folder) }
     return file
   }
 }
 
 struct AutoStatus {
+  var folder: URL?
   var duration: Double?
   var silence: Int = 0
   var finished = [AudioClip]()
@@ -227,7 +228,7 @@ final class AutoSegments {
   func status(at time: Double) -> AutoStatus {
     defer { finished.removeAll() }
     return AutoStatus(
-      duration: clip == nil ? nil : max(0, time - start), silence: max(0, Int(time - lastSpeech)),
+      folder: clip?.folder, duration: clip == nil ? nil : max(0, time - start), silence: max(0, Int(time - lastSpeech)),
       finished: finished, noiseDB: floor.decibels, checking: checking != nil)
   }
 

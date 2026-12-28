@@ -135,6 +135,22 @@ import SwiftUI
     let mic = media.tracks.first { $0.label == "Микрофон" }!.id
     let system = media.tracks.first { $0.label == "Система" }!.id
     let files = Recordings(defaults: defaults)
+    let live = LiveTranscript(binary: nil)
+    let journal = dir.appendingPathComponent(LiveSpeech.journal)
+    let replies = [
+      LiveLine(id: UUID(), track: 1, name: "Система", start: 0.55, end: 1.1, text: "Ответ", draft: false),
+      LiveLine(id: UUID(), track: 0, name: "Микрофон", start: 0, end: 0.5, text: "Вопрос", draft: false)
+    ]
+    var data = Data()
+    for line in replies { data.append(try JSONEncoder().encode(line)); data.append(10) }
+    try data.write(to: journal)
+    let attached = try await live.attach(dir, to: file, recordings: files)
+    let livePath = files.transcript(file)!
+    let saved = TranscriptArchive.read(livePath, text: try String(contentsOf: livePath), duration: media.duration)
+    precondition(attached && saved.versionName == "Во время записи")
+    precondition(saved.segments.map(\.track) == [mic, system] && saved.segments.last?.end == media.duration)
+    precondition(Transcription.textPath(for: file) != livePath)
+    print("PASS live transcript recovery, order, mapped tracks, duration and separate refinement path")
     precondition(media.tracks.allSatisfy { !files.isOwnReply(track: $0.id, in: media) })
     files.setPersonalMicrophone(true, track: mic, in: media)
     files.setPersonalMicrophone(true, track: system, in: media)
@@ -597,6 +613,20 @@ import SwiftUI
       detached.setFrameOrigin(NSPoint(x: screen.minX + 12, y: screen.minY + 8))
       RunLoop.main.run(until: Date().addingTimeInterval(0.15))
       let strip = detached.frame
+      session.liveWidget = .chat
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      let chatHeight = detached.frame.height
+      precondition(chatHeight > 260 && session.phase == .recording)
+      session.liveWidget = .captions
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      precondition(detached.frame.height < chatHeight && detached.frame.minY >= screen.minY)
+      session.liveWidget = .chat
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      precondition(detached.frame.height == chatHeight)
+      session.liveWidget = .closed
+      RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+      precondition(detached.frame == strip && session.recorderWidgetCompact)
+      print("PASS live chat, captions, independent heights and return to strip")
       session.recorderWidgetCompact = false
       RunLoop.main.run(until: Date().addingTimeInterval(0.15))
       precondition(detached.frame.minY >= screen.minY && detached.frame.height == frame.height)

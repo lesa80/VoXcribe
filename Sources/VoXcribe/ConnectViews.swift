@@ -471,38 +471,22 @@ struct LiveTracksPane: View {
         }
       }.frame(height: 80)
       Divider()
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 18) {
-          if isMeeting {
-            if meeting.recording && !meeting.video.sources.isEmpty {
-              Label("Видеопотоков в записи — \(meeting.videoCount)", systemImage: "video.fill").font(.headline)
-              if meeting.needsVideoUpdate {
-                Text("Для видеозаписи обновите VoXcribe Connect.").foregroundStyle(.orange)
-              } else if meeting.video.sources.contains(.tab) && !paused {
-                if meeting.tabLive {
-                  Label("Вкладка записывается · \(meeting.tabSize)", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                } else if meeting.tabProblem.isEmpty {
-                  Text("Подключаем видео вкладки…").foregroundStyle(.secondary)
-                } else {
-                  Label(meeting.tabProblem, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                }
-              }
+      if state.hasActiveRecording {
+        GeometryReader { area in
+          if area.size.width >= 690 {
+            HSplitView {
+              tracks.frame(minWidth: 260, idealWidth: 350)
+              LiveChat(state: state, live: state.live).frame(minWidth: 315)
             }
-            meetingTracks
           } else {
-            ForEach(0..<2, id: \.self) { i in
-              if state.sources[i] { source(i) }
-            }
-            if !state.sources.contains(true) {
-              Label(
-                "Включите источник звука, чтобы продолжить запись.", systemImage: "pause.circle"
-              )
-              .foregroundStyle(.secondary)
+            VSplitView {
+              tracks.frame(minHeight: 80, idealHeight: 160)
+              LiveChat(state: state, live: state.live).frame(minHeight: 140)
             }
           }
-        }.padding(.vertical, 18).padding(.horizontal, 2)
+        }
+      } else {
+        tracks
       }
       Divider()
       HStack {
@@ -517,6 +501,44 @@ struct LiveTracksPane: View {
     }.padding(.horizontal, 20)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .background(Color(nsColor: .textBackgroundColor))
+  }
+
+  private var tracks: some View {
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 18) {
+        if isMeeting {
+          if meeting.recording && !meeting.video.sources.isEmpty {
+            Label("Видеопотоков в записи — \(meeting.videoCount)", systemImage: "video.fill").font(.headline)
+            if meeting.needsVideoUpdate {
+              Text("Для видеозаписи обновите VoXcribe Connect.").foregroundStyle(.orange)
+            } else if meeting.video.sources.contains(.tab) && !paused {
+              if meeting.tabLive {
+                Label("Вкладка записывается · \(meeting.tabSize)", systemImage: "checkmark.circle.fill")
+                  .foregroundStyle(.green)
+              } else if meeting.tabProblem.isEmpty {
+                Text("Подключаем видео вкладки…").foregroundStyle(.secondary)
+              } else {
+                Label(meeting.tabProblem, systemImage: "exclamationmark.triangle.fill")
+                  .foregroundStyle(.orange)
+              }
+            }
+          }
+          meetingTracks
+        } else {
+          ForEach(0..<2, id: \.self) { i in
+            if state.sources[i] {
+              source(i).background(LiveTrackHighlight(live: state.live, track: i))
+            }
+          }
+          if !state.sources.contains(true) {
+            Label(
+              "Включите источник звука, чтобы продолжить запись.", systemImage: "pause.circle"
+            )
+            .foregroundStyle(.secondary)
+          }
+        }
+      }.padding(.vertical, 18).padding(.horizontal, 2)
+    }
   }
 
   @ViewBuilder private var meetingTracks: some View {
@@ -537,6 +559,7 @@ struct LiveTracksPane: View {
       ForEach(Array(meeting.people.enumerated()), id: \.element.id) { index, p in
         if !p.local || meeting.options.own {
           participant(p, index: index)
+            .background(LiveTrackHighlight(live: state.live, track: meeting.slots[p.id]))
         }
       }
       if meeting.backup { source(1) }
@@ -566,7 +589,8 @@ struct LiveTracksPane: View {
 
   private func participant(_ p: BrowserPerson, index: Int) -> some View {
     let meter = meeting.meters[p.id] ?? MeetingMeter()
-    let color = [Color.blue, .purple, .teal, .orange, .indigo, .pink][index % 6]
+    let slot = meeting.slots[p.id].map { $0 - 2 } ?? index
+    let color = [Color.blue, .purple, .teal, .orange, .indigo, .pink][slot % 6]
     let live =
       meeting.recording && state.phase == .recording && !meeting.lost && !p.muted && p.available
     let signal = live && meter.rms > 0.00001

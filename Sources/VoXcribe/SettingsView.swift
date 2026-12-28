@@ -249,12 +249,13 @@ struct SettingsView: View {
   }
   private var recognition: some View {
     Group {
+      LivePreferences().padding(16).settingsPanel()
       VStack(alignment: .leading, spacing: 6) {
         SettingSwitch(
           title: "Расшифровывать после сохранения", isOn: $transcription.autoTranscribe
         )
         .font(.headline)
-        Text("Для ручных записей и автозаписи. Микрофон и системный звук распознаются отдельно.")
+        Text("Для записей без живой транскрипции. Микрофон и системный звук распознаются отдельно.")
           .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         Divider().padding(.vertical, 4)
         SettingSwitch(title: "Пропускать участки без речи", isOn: $transcription.useVAD)

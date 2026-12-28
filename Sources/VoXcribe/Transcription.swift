@@ -15,6 +15,7 @@ import UniformTypeIdentifiers
     let model: SpeechModel
     let vad: Bool
     let language: String
+    var refinement: Bool? = nil
   }
   @Published private(set) var requests: [Request] = [] {
     didSet { UserDefaults.standard.set(try? JSONEncoder().encode(requests), forKey: "recognitionQueue") }
@@ -26,13 +27,13 @@ import UniformTypeIdentifiers
   var backgroundFile: URL? { requests.first?.url }
   var hasBackgroundWork: Bool { !requests.isEmpty }
 
-  func enqueueSaved(_ url: URL) {
-    guard autoTranscribe, !requests.contains(where: { $0.url == url }) else { return }
+  func enqueueSaved(_ url: URL, refine: Bool? = nil) {
+    guard refine ?? autoTranscribe, !requests.contains(where: { $0.url == url }) else { return }
     guard selectedModel != .vad, selectedModel.installed else {
       problem = "Запись сохранена. Для автоматической транскрибации установите модель в настройках."
       return
     }
-    requests.append(Request(url: url, model: selectedModel, vad: useVAD, language: language))
+    requests.append(Request(url: url, model: selectedModel, vad: useVAD, language: language, refinement: refine))
     runNext()
   }
 
@@ -72,7 +73,8 @@ import UniformTypeIdentifiers
   private func finishBackground(_ worker: Recognition, result: Result<TranscriptArchive, Error>) {
     guard autoTask === worker, let url = backgroundFile else { return }
     do {
-      let output = try result.get()
+      var output = try result.get()
+      if requests.first?.refinement == true { output.versionName = "Уточнённая после записи" }
       let path = Self.textPath(for: url)
       try output.save(output.original, to: path)
       files.noteText(path, for: url, paired: true)
@@ -683,7 +685,7 @@ import UniformTypeIdentifiers
       problem = error.localizedDescription
     }
   }
-  private static func textPath(for url: URL) -> URL {
+  static func textPath(for url: URL) -> URL {
     let base = url.deletingPathExtension()
     var path = base.appendingPathExtension("txt")
     var count = 1

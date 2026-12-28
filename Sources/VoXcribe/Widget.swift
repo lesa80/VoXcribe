@@ -178,7 +178,7 @@ private struct SourceRow: View {
   }
 }
 
-private struct RecordingActions: View {
+struct RecordingActions: View {
   @ObservedObject var state: Session
   let compact: Bool
   var strip: RecorderControls.Surface?
@@ -281,16 +281,19 @@ private struct RecordingActions: View {
           .accessibilityLabel(caption + " · " + clockText(state.elapsed))
         CompactLevels(state: state, meeting: state.conference)
       }.frame(maxWidth: .infinity).frame(height: 46)
-        .overlay { if strip == .widget { WidgetDragArea() } }
+        .overlay { if strip == .widget { WidgetDragArea(state: state) } }
         .help(strip == .widget ? caption + " · Перетащите виджет за таймер" : caption)
       if !state.meetingContext { ScreenSourceRow(state: state, compact: true) }
       stripActions
-      RecorderSizeButton(compact: strip == .widget ? $state.recorderWidgetCompact : $state.recorderSidebarCompact)
-        .overlay(alignment: .topTrailing) {
-          if state.meetingOffer != nil || (state.recovery != nil && state.phase == .idle) {
-            Circle().fill(.orange).frame(width: 8, height: 8).allowsHitTesting(false)
+      if strip == .widget && state.hasActiveRecording { LiveWidgetButton(state: state) }
+      if strip != .widget || state.liveWidget == .closed {
+        RecorderSizeButton(compact: strip == .widget ? $state.recorderWidgetCompact : $state.recorderSidebarCompact)
+          .overlay(alignment: .topTrailing) {
+            if state.meetingOffer != nil || (state.recovery != nil && state.phase == .idle) {
+              Circle().fill(.orange).frame(width: 8, height: 8).allowsHitTesting(false)
+            }
           }
-        }
+      }
       RecorderWidgetButton(state: state)
     }.controlSize(.regular).padding(.horizontal, 10).frame(height: RecorderControls.stripHeight)
   }
@@ -513,6 +516,7 @@ struct RecorderControls: View {
     return VStack(spacing: 0) {
       HStack(spacing: 6) {
         RecordingActions(state: state, compact: true).disabled(blocked)
+        if surface == .widget && state.hasActiveRecording { LiveWidgetButton(state: state) }
         if surface == .sidebar { RecorderSizeButton(compact: $state.recorderSidebarCompact) }
         RecorderWidgetButton(state: state)
       }.padding(.horizontal, 14).padding(.top, 8)

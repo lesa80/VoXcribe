@@ -195,8 +195,8 @@ struct MeetingMeter {
   private var lastContact = 0.0
   private var lastAdvertised = false
   private var startTime = 0.0
-  private var slots = [String: Int]()
-  private var labels = [Int: String]()
+  private(set) var slots = [String: Int]()
+  private(set) var labels = [Int: String]()
   private var labelsByID = [String: String]()
   private var sourceNames = [String: String]()
   private var ticker: Timer?

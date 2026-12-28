@@ -45,7 +45,7 @@ struct RecorderSwitch: ToggleStyle {
   }
 }
 
-private struct WidgetTransparency: View {
+struct WidgetTransparency: View {
   @AppStorage("recorderWidgetTransparency") private var transparency = 20
 
   var body: some View {
@@ -95,12 +95,17 @@ struct RecorderSizeButton: View {
 }
 
 struct WidgetDragArea: NSViewRepresentable {
+  let state: Session
   final class Handle: NSView {
+    weak var state: Session?
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+    override func mouseDown(with event: NSEvent) {
+      if event.clickCount == 2, let state, state.hasActiveRecording { state.revealLive() }
+      else { window?.performDrag(with: event) }
+    }
   }
   func makeNSView(context: Context) -> Handle { Handle() }
-  func updateNSView(_ view: Handle, context: Context) {}
+  func updateNSView(_ view: Handle, context: Context) { view.state = state }
 }
 
 struct RecorderWidget: View {
@@ -112,13 +117,13 @@ struct RecorderWidget: View {
     let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
     let opacity = reduceTransparency ? 1.0 : 1 - Double(min(60, max(0, transparency))) / 100
     VStack(spacing: 0) {
-      if !state.recorderWidgetCompact {
+      if !state.recorderWidgetCompact && state.liveWidget == .closed {
         HStack(spacing: 10) {
           HStack(spacing: 9) {
             Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
             Text("Запись · VoXcribe").font(.headline)
             Spacer()
-          }.frame(height: 34).overlay(WidgetDragArea()).help("Перетащите виджет за заголовок")
+          }.frame(height: 34).overlay(WidgetDragArea(state: state)).help("Перетащите виджет за заголовок")
           RecorderSizeButton(compact: $state.recorderWidgetCompact)
           Menu {
             WidgetTransparency()
@@ -129,8 +134,15 @@ struct RecorderWidget: View {
             .help("Прозрачность фона").accessibilityLabel("Прозрачность фона")
         }.padding(.leading, 18).padding(.trailing, 14).padding(.top, 8)
       }
-      RecorderControls(state: state, wave: 28, surface: .widget)
-        .environment(\.inRecorderWidget, true)
+      if state.liveWidget == .closed {
+        RecorderControls(state: state, wave: 28, surface: .widget)
+          .environment(\.inRecorderWidget, true)
+      } else {
+        RecordingActions(state: state, compact: true, strip: .widget)
+          .environment(\.inRecorderWidget, true)
+        LiveChat(state: state, live: state.live, widget: true)
+          .environment(\.inRecorderWidget, true)
+      }
     }
     .background(Color(nsColor: .windowBackgroundColor).opacity(opacity), in: shape)
     .clipShape(shape)
@@ -148,12 +160,14 @@ struct RecorderWidget: View {
     super.init()
     state.$recorderWidgetEnabled.removeDuplicates().receive(on: DispatchQueue.main)
       .sink { [weak self] enabled in self?.setEnabled(enabled) }.store(in: &subscriptions)
-    state.$recorderWidgetCompact.removeDuplicates().receive(on: DispatchQueue.main)
-      .sink { [weak self] compact in self?.resize(compact: compact) }.store(in: &subscriptions)
+    state.$recorderWidgetCompact.combineLatest(state.$liveWidget).receive(on: DispatchQueue.main)
+      .sink { [weak self] compact, _ in self?.resize(compact: compact) }.store(in: &subscriptions)
   }
 
   private func setEnabled(_ enabled: Bool) {
     guard enabled else {
+      if let heightKey, let window { UserDefaults.standard.set(window.frame.height, forKey: heightKey) }
+      heightKey = nil
       window?.orderOut(nil)
       window?.delegate = nil
       window?.contentView = nil
@@ -198,17 +212,23 @@ struct RecorderWidget: View {
     UserDefaults.standard.set(NSStringFromPoint(window.frame.origin), forKey: stripOriginKey)
   }
 
-  private func resize(compact: Bool) {
+  private var heightKey: String?
+  private func resize(compact requested: Bool) {
     guard let window else { return }
     adjustingFrame = true
     defer { adjustingFrame = false }
     let frame = window.frame
     let saved = UserDefaults.standard
-    let key = "recorderExpandedHeight"
+    let mode = state.liveWidget
+    let compact = requested && mode == .closed
     let strip = RecorderControls.stripHeight
-    if compact && frame.height >= 260 { saved.set(frame.height, forKey: key) }
-    let expanded = frame.height >= 260 ? frame.height : (saved.double(forKey: key) > 0 ? saved.double(forKey: key) : 580)
-    let height = compact ? strip : min(1000, window.screen?.visibleFrame.height ?? 1000, max(260, expanded))
+    let key = mode == .closed ? "recorderExpandedHeight" : "recorderHeight." + mode.rawValue
+    if let old = heightKey, frame.height > strip { saved.set(frame.height, forKey: old) }
+    heightKey = compact ? nil : key
+    let minimum: CGFloat = mode == .captions ? 200 : 260
+    let initial: CGFloat = mode == .chat ? 460 : mode == .captions ? 240 : 580
+    let expanded = saved.double(forKey: key) > 0 ? saved.double(forKey: key) : initial
+    let height = compact ? strip : min(1000, window.screen?.visibleFrame.height ?? 1000, max(minimum, expanded))
     var next = NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)
     var target = window.screen
     if compact, let origin = saved.string(forKey: stripOriginKey) {
@@ -225,7 +245,7 @@ struct RecorderWidget: View {
     // Relax the old constraint first.
     window.contentMinSize = NSSize(width: 360, height: strip)
     window.contentMaxSize = NSSize(width: 620, height: compact ? strip : 1000)
-    if !compact { window.contentMinSize = NSSize(width: 360, height: 260) }
+    if !compact { window.contentMinSize = NSSize(width: 360, height: minimum) }
     window.setFrame(next, display: true)
     if compact { saved.set(NSStringFromPoint(window.frame.origin), forKey: stripOriginKey) }
   }

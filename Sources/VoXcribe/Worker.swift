@@ -33,17 +33,7 @@ private final class WorkerModels {
   private var giga: GigaAM?
   private var loaded: SpeechModel?
   private var detector: Silero?
-  func recognize(_ args: [String]) async throws {
-    guard args.count == 6 || args.count == 7 else {
-      throw Failure("Ошибка запуска распознавания.")
-    }
-    let media = try await Media(URL(fileURLWithPath: args[2]))
-    let ids = Set(args[3].split(separator: ",").compactMap { Int($0) })
-    let tracks = media.tracks.filter { ids.contains($0.id) }
-    guard !tracks.isEmpty else { throw Failure("Нет выбранных дорожек.") }
-    guard let model = SpeechModel(rawValue: args[4]), model != .vad, model.installed else {
-      throw Failure("Модель недоступна. Проверьте её в настройках транскрибации.")
-    }
+  private func prepare(_ model: SpeechModel) async throws {
     if loaded != model {
       loaded = nil
       giga = nil
@@ -61,6 +51,44 @@ private final class WorkerModels {
       }
       loaded = model
     }
+  }
+
+  // Live frames use the same private, line-delimited pipe as file recognition.
+  // No temporary audio files and no network transport.
+  private func live(_ args: [String]) async throws {
+    guard args.count == 5, let model = SpeechModel(rawValue: args[2]), model != .vad, model.installed,
+          let bytes = Data(base64Encoded: args[4]), bytes.count <= 16 * 16000 * 4,
+          bytes.count % 4 == 0 else { throw Failure("Неверный фрагмент речи.") }
+    try await prepare(model)
+    var pcm = [Float](repeating: 0, count: bytes.count / 4)
+    _ = pcm.withUnsafeMutableBytes { bytes.copyBytes(to: $0) }
+    var text = ""
+    if pcm.count >= 320 {
+      if let giga {
+        text = try autoreleasepool { try giga.transcribe(pcm) }
+      } else if let whisper {
+        let options = DecodingOptions(language: args[3] == "auto" ? nil : args[3], temperatureFallbackCount: 0,
+          detectLanguage: args[3] == "auto", skipSpecialTokens: true, wordTimestamps: false)
+        let results: [TranscriptionResult] = try await whisper.transcribe(audioArray: pcm, decodeOptions: options)
+        text = results.map(\.text).joined(separator: " ")
+      }
+    }
+    try Message(chunk: Chunk(time: 0, track: nil, label: "", text: text), done: true).send()
+  }
+
+  func recognize(_ args: [String]) async throws {
+    if args.count == 5 && args[1] == "--live" { return try await live(args) }
+    guard args.count == 6 || args.count == 7 else {
+      throw Failure("Ошибка запуска распознавания.")
+    }
+    let media = try await Media(URL(fileURLWithPath: args[2]))
+    let ids = Set(args[3].split(separator: ",").compactMap { Int($0) })
+    let tracks = media.tracks.filter { ids.contains($0.id) }
+    guard !tracks.isEmpty else { throw Failure("Нет выбранных дорожек.") }
+    guard let model = SpeechModel(rawValue: args[4]), model != .vad, model.installed else {
+      throw Failure("Модель недоступна. Проверьте её в настройках транскрибации.")
+    }
+    try await prepare(model)
     let skipSilence = args.last == "vad"
     if skipSilence && detector == nil && SpeechModel.vad.installed {
       detector = try? Silero(url: SpeechModel.vad.folder.appendingPathComponent("Silero.mlmodelc"))

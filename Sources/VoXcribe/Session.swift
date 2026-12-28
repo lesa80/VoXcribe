@@ -24,6 +24,8 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
 
 @MainActor final class Session: ObservableObject {
   let conference = Conference()
+  let live = LiveTranscript()
+  @Published var liveWidget = LiveWidgetMode.closed
   let updates = GitHubUpdates()
   var meetingRecording: Bool { conference.recording }
   var recorder: Recorder? { session }
@@ -619,6 +621,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
           let rec = try Recorder(destination: recordingFolder.url)
           session = rec
           try conference.begin(rec)
+          startLive(rec.folder, meeting: true)
         }
         guard let rec = session else { return }
         rec.resume()
@@ -681,6 +684,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
         session?.resume()
         for i in 0...1 where sources[i] { try enable(i) }
         phase = .recording
+        if !continuing && !segmented, let session { startLive(session.folder) }
         startScreen()
         changeIcon?()
         scheduleMeter()
@@ -734,8 +738,13 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
         changeIcon?()
       }
       saveClips(status.finished)
+      if let folder = status.folder {
+        if live.folder != folder { startLive(folder, automatic: automatic) }
+        live.tick(status.duration ?? 0)
+      }
     } else {
       updateClock(rec.seconds)
+      live.tick(rec.seconds, names: meetingRecording ? conference.labels : nil)
     }
     let (rms, err) = rec.levels()
     if visible { meters.waveforms.append(meetingRecording ? [conference.selfLevel, rms[1]] : rms) }
@@ -767,19 +776,25 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     timer = nil
     session?.pause()
     if !segmented { elapsed = session?.seconds ?? elapsed }
+    live.pause(elapsed, names: meetingRecording ? conference.labels : nil)
     phase = .paused
     changeIcon?()
   }
   private func saveClips(_ clips: [AudioClip]) {
     for clip in clips {
+      if live.folder == clip.folder {
+        live.end(clip.folder, seconds: .infinity)
+        liveWidget = .closed
+      }
       if pendingSaves == 0 { autoProcessing = ProcessingTime() }
       pendingSaves += 1
       Task {
         do {
-          if let file = try await clip.save() {
+          if let file = try await clip.save(keepSource: true) {
             recordings.add(file, select: false)
-            transcription.enqueueSaved(file)
+            await attachLive(clip.folder, to: file)
           } else {
+            live.discard(clip.folder)
             rejected += 1
           }
         } catch {
@@ -840,6 +855,8 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
       finishAutoIfReady()
       return
     }
+    live.end(rec.folder)
+    liveWidget = .closed
     let meeting = meetingRecording
     if meeting { conference.ended(preventRetry: quit || closeFailed) }
     if closeFailed {
@@ -910,8 +927,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
           problem = "Аудиозапись сохранена. Часть видео не удалось записать. Проверьте файлы рядом с аудио."
         }
         recordings.add(file, select: follow)
-        transcription.enqueueSaved(file)
-        try? FileManager.default.removeItem(at: job.folder)
+        await attachLive(job.folder, to: file)
         if follow && !transcription.locked { showRecordings?() }
       } catch {
         if quitAfterSave { quitAfterSave = false; reset() }
