@@ -185,6 +185,9 @@ main() {
   verify_app "$next"
   [[ "$(plutil -extract CFBundleShortVersionString raw "$next/Contents/Info.plist")" == "$version" ]] ||
     fail "Версия в архиве не совпала с выпуском."
+  if [[ -e "$app/Contents/Resources/LocalSigning.id" ]]; then
+    /bin/bash -p "$app/Contents/Resources/local-sign.sh" "$app" "$next"
+  fi
   require_idle
   [[ "$(stat -f '%d:%i' "$app")" == "$original" && ! -L "$app" ]] ||
     fail "Приложение уже изменилось. Повторите проверку."
