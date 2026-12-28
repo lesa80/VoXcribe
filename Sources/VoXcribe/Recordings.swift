@@ -164,7 +164,7 @@ struct Clip: Identifiable {
     closeMovie()
     videoFor = nil
     guard let file, file.pathExtension.lowercased() == "m4a" else { return }
-    let linked = texts[file.path]?.contains { $0.hasSuffix(".jitsi.mp4") } == true
+    let linked = texts[file.path]?.contains { $0.hasSuffix(".jitsi.mp4") || $0.hasSuffix(".screen.mp4") } == true
     if linked {
       videoFor = file
     } else {
@@ -345,8 +345,11 @@ struct Clip: Identifiable {
     }
     return URL(fileURLWithPath: path)
   }
-  func noteMeeting(for file: URL, videos: [URL] = []) {
-    let artifacts = [Export.journalURL(for: file)] + videos.map {
+  func hasArtifact(_ url: URL, for file: URL) -> Bool {
+    texts[file.path]?.contains(url.path) == true
+  }
+  func noteMeeting(for file: URL, videos: [URL] = [], ready: URL? = nil) {
+    let artifacts = [Export.videoJournal(for: file)] + [ready].compactMap { $0 } + videos.map {
       Export.videoURL(for: file, suffix: $0.lastPathComponent)
     }
     for url in artifacts where !texts[file.path, default: []].contains(url.path) {

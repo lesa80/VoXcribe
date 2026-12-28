@@ -63,6 +63,7 @@ struct RecordingTrash: Identifiable {
       guard links[$0]?.isSubset(of: targets) == true,
         $0.pathExtension.lowercased() == "txt" || $0.lastPathComponent.hasSuffix(".transcript.json")
           || $0.lastPathComponent.hasSuffix(".artifact.json") || $0.lastPathComponent.hasSuffix(".artifact.md")
+          || $0.lastPathComponent.hasSuffix(".screen.json") || $0.lastPathComponent.hasSuffix(".screen.mp4")
           || $0.lastPathComponent.hasSuffix(".jitsi.json") || $0.lastPathComponent.hasSuffix(".jitsi.mp4")
       else {
         return nil

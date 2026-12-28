@@ -26,4 +26,5 @@ struct VideoClip: Codable {
   let audioSeconds: Double
   let width: Int
   let height: Int
+  var localName: String? = nil
 }

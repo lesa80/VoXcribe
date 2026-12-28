@@ -282,6 +282,7 @@ final class Recorder {
       URL.applicationSupportDirectory.appending(path: "VoXcribe/Recordings")
     }
   #endif
+  var screenZero: Double { AVAudioTime.seconds(forHostTime: origin) - elapsed }
   var seconds: Double {
     elapsed + (origin == 0 ? 0 : AVAudioTime.seconds(forHostTime: mach_absolute_time() - origin))
   }

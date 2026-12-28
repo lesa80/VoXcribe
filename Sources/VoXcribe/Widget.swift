@@ -166,6 +166,10 @@ private struct SourceRow: View {
           devices.disabled(state.meetingRecording)
         }
       }.padding(.leading, 35).frame(maxWidth: .infinity, alignment: .leading)
+      if !mic, enabled, let app = state.screenAudioApp {
+        Text("Только " + (state.screenPlan?.target.application ?? app))
+          .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 35)
+      }
       SignalView(
         bars: state.meters.waveforms[index].bars, tint: color, name: name, height: height,
         waitingForSystemAudio: !mic && state.meters.waitingForSystemAudio
@@ -181,6 +185,7 @@ private struct RecordingActions: View {
 
   private var symbol: String {
     if state.meetingContext { return state.conference.lost ? "wifi.exclamationmark" : "person.2.fill" }
+    if state.screenPlan != nil { return "display" }
     if state.waiting { return "waveform" }
     if state.sources[0] { return "mic.fill" }
     return state.sources[1] ? "speaker.wave.2.fill" : "mic.slash.fill"
@@ -278,6 +283,7 @@ private struct RecordingActions: View {
       }.frame(maxWidth: .infinity).frame(height: 46)
         .overlay { if strip == .widget { WidgetDragArea() } }
         .help(strip == .widget ? caption + " · Перетащите виджет за таймер" : caption)
+      if !state.meetingContext { ScreenSourceRow(state: state, compact: true) }
       stripActions
       RecorderSizeButton(compact: strip == .widget ? $state.recorderWidgetCompact : $state.recorderSidebarCompact)
         .overlay(alignment: .topTrailing) {
@@ -409,6 +415,7 @@ private struct SourcePanel: View {
       SourceRow(state: state, index: 0, height: wave)
       Divider()
       SourceRow(state: state, index: 1, height: wave)
+      if !state.meetingContext { Divider(); ScreenSourceRow(state: state) }
       if !state.meetingContext || state.speechEnabled {
         HStack(spacing: 5) {
           ElapsedTime(time: state.autoProcessing)
@@ -483,7 +490,13 @@ struct RecorderControls: View {
   static let stripHeight: CGFloat = 56
   var body: some View {
     let compact = surface == .widget ? state.recorderWidgetCompact : state.recorderSidebarCompact
-    if compact {
+    if state.screenCountdown > 0 {
+      HStack {
+        Label("Запись через \(state.screenCountdown)…", systemImage: "display").font(.headline)
+        Spacer()
+        Button("Отменить") { state.cancelCountdown() }.actionStyle()
+      }.padding(.horizontal, 14).frame(height: Self.stripHeight)
+    } else if compact {
       if surface == .widget {
         RecordingActions(state: state, compact: true, strip: surface)
       } else {

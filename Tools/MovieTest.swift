@@ -650,7 +650,56 @@ enum MovieTest {
     print("PASS movie overlays, opacity, scale, captions, multiple audio tracks and SRT")
   }
 
+  private static func screenRecording(_ folder: URL) async throws {
+    let fm = FileManager.default
+    let work = folder.appendingPathComponent("Screen sources")
+    try fm.createDirectory(at: work, withIntermediateDirectories: true)
+    let out = folder.appendingPathComponent("Screen test.m4a")
+    let tone = (0..<144000).map { Float(sin(Double($0) * 0.15)) * 0.2 }
+    for id in 0...1 { try tone.withUnsafeBytes { Data($0) }.write(to: work.appendingPathComponent("\(id).pcm")) }
+    var frame: CVPixelBuffer?
+    CVPixelBufferCreate(nil, 320, 180, kCVPixelFormatType_32BGRA,
+      [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &frame)
+    let buffer = frame!
+    CVPixelBufferLockBaseAddress(buffer, [])
+    memset(CVPixelBufferGetBaseAddress(buffer), 180, CVPixelBufferGetBytesPerRow(buffer) * 180)
+    CVPixelBufferUnlockBaseAddress(buffer, [])
+    var description: CMVideoFormatDescription?
+    CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: buffer, formatDescriptionOut: &description)
+    var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
+    var sample: CMSampleBuffer?
+    CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: buffer, formatDescription: description!,
+      sampleTiming: &timing, sampleBufferOut: &sample)
+    var movie = ScreenMovie()
+    for i in 0...1 {
+      let encoder = try ScreenEncoder(url: work.appendingPathComponent("\(i).screen.mp4"),
+        name: i == 0 ? "Дисплей" : "Окно", lane: "\(i)", zero: 0,
+        size: CGSize(width: 320, height: 180), quality: ScreenQuality())
+      let start = i == 0 ? 0.2 : 1.6
+      try encoder.append(sample!, at: start)
+      if i == 1 { try encoder.append(sample!, at: 2) }
+      let clip = try await encoder.finish(at: start + 1)
+      movie.videoClips.append(clip)
+    }
+    try JSONEncoder().encode(movie).write(to: work.appendingPathComponent(Export.screenFile))
+    let audio = try await Export(folder: work, destination: .chosen(out)).save()
+    let project = try await MovieProject.load(audio)
+    precondition(project.lanes.count == 2 && project.voices.count == 2 && !project.media.isMeeting)
+    precondition(project.soundTracks(project.initial).count == 1)
+    precondition(project.parts.allSatisfy { abs(($0.interval?.range.upperBound ?? 0) - ($0.interval?.range.lowerBound ?? 0) - 1) < 0.09 })
+    let ready = try await ScreenMovie.publish(audio)
+    let asset = AVURLAsset(url: ready)
+    let gen = AVAssetImageGenerator(asset: asset)
+    gen.requestedTimeToleranceBefore = CMTime(seconds: 0.08, preferredTimescale: 600)
+    gen.requestedTimeToleranceAfter = gen.requestedTimeToleranceBefore
+    for t in [0.5, 2.1] { _ = try await gen.image(at: CMTime(seconds: t, preferredTimescale: 600)) }
+    let result = try await Media(ready)
+    precondition(result.tracks.count == 1 && abs(result.duration - 3) < 0.1)
+    print("PASS local display/window MP4, static frame, source switch, sound, gaps and separate editing lanes")
+  }
+
   static func run(in folder: URL) async throws {
+    try await screenRecording(folder)
     timeline()
     encoding()
     preferences()

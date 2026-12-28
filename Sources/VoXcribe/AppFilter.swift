@@ -56,7 +56,7 @@ enum SystemTap {
       apps.contains(Device.property($0, kAudioProcessPropertyBundleID, "" as CFString) as String)
     }
     guard !active.isEmpty else {
-      throw Failure("Запустите выбранное приложение со звуком и включите автозапись ещё раз.")
+      throw Failure("Включите звук в выбранном приложении и повторите попытку.")
     }
     return CATapDescription(processes: active, deviceUID: uid, stream: 0)
   }

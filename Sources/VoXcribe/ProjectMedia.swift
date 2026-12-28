@@ -153,6 +153,13 @@ struct ProjectVideo: View {
           HStack {
             Text(lane.name).font(.title3.bold()).lineLimit(2).help(lane.name)
             Spacer()
+            let ready = ScreenMovie.movieURL(file)
+            if files.hasArtifact(ready, for: file) {
+              Menu {
+                Button("Открыть MP4 со звуком") { NSWorkspace.shared.open(ready) }
+                Button("Показать в Finder") { NSWorkspace.shared.activateFileViewerSelecting([ready]) }
+              } label: { Label("MP4", systemImage: "film") }.fixedSize()
+            }
             Button("Монтаж видео") { files.showMovie(file) }.actionStyle(.accentColor)
               .fixedSize().disabled(files.videoFor != file)
           }.frame(minHeight: 34)

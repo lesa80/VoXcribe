@@ -161,7 +161,7 @@ struct RecorderWidget: View {
       return
     }
     if window == nil {
-      let panel = RecorderWidgetPanel(contentRect: NSRect(x: 0, y: 0, width: 398, height: 520),
+      let panel = RecorderWidgetPanel(contentRect: NSRect(x: 0, y: 0, width: 398, height: 580),
         styleMask: [.nonactivatingPanel, .resizable], backing: .buffered, defer: false)
       panel.isOpaque = false
       panel.backgroundColor = .clear
@@ -207,7 +207,7 @@ struct RecorderWidget: View {
     let key = "recorderExpandedHeight"
     let strip = RecorderControls.stripHeight
     if compact && frame.height >= 260 { saved.set(frame.height, forKey: key) }
-    let expanded = frame.height >= 260 ? frame.height : (saved.double(forKey: key) > 0 ? saved.double(forKey: key) : 520)
+    let expanded = frame.height >= 260 ? frame.height : (saved.double(forKey: key) > 0 ? saved.double(forKey: key) : 580)
     let height = compact ? strip : min(1000, window.screen?.visibleFrame.height ?? 1000, max(260, expanded))
     var next = NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)
     var target = window.screen

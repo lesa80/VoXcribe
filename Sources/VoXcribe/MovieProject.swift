@@ -161,7 +161,7 @@ struct MovieProject {
   let parts: [Part]
   let card: MovieCard
   var voices: [Track] {
-    media.tracks.filter { $0.label != MeetingLabel.mix && $0.label != MeetingLabel.backup }
+    media.tracks.filter { $0.label != MeetingLabel.mix && $0.label != "Микс" && $0.label != MeetingLabel.backup }
   }
   var backup: Track? { media.tracks.first { $0.label == MeetingLabel.backup } }
   func soundTracks(_ choice: MovieSelection) -> [Track] {
@@ -169,7 +169,7 @@ struct MovieProject {
     case .backup: return [backup].compactMap { $0 }
     case .individual: return voices.filter { choice.voices.contains($0.id) }
     case .all:
-      if let mix = media.tracks.first(where: { $0.label == MeetingLabel.mix }) { return [mix] }
+      if let mix = media.tracks.first(where: { $0.label == MeetingLabel.mix || $0.label == "Микс" }) { return [mix] }
       return voices
     }
   }
@@ -194,10 +194,10 @@ struct MovieProject {
   }
 
   private static func readJournal(_ audio: URL) throws -> (journal: Journal, data: Data) {
-    let url = Export.journalURL(for: audio)
+    let url = Export.videoJournal(for: audio)
     guard let file = try? RecordingTrash.File(url), file.size <= 64 * 1024 * 1024,
       let data = try? Data(contentsOf: url), let journal = try? JSONDecoder().decode(Journal.self, from: data) else {
-      throw Failure("Журнал встречи отсутствует или повреждён. Для синхронизации нужен исходный файл .jitsi.json.")
+      throw Failure("Журнал видео отсутствует или повреждён.")
     }
     return (journal, data)
   }
@@ -250,8 +250,8 @@ struct MovieProject {
   }
 
   static func load(_ url: URL) async throws -> MovieProject {
-    guard let journalFile = try? RecordingTrash.File(Export.journalURL(for: url)) else {
-      throw Failure("Для синхронизации видео нужен исходный журнал встречи .jitsi.json.")
+    guard let journalFile = try? RecordingTrash.File(Export.videoJournal(for: url)) else {
+      throw Failure("Для синхронизации видео нужен исходный журнал видео.")
     }
     let (journal, data) = try readJournal(url)
     try journalFile.validate()
@@ -271,7 +271,8 @@ struct MovieProject {
       if ids[key] == nil {
         ids[key] = lane
         var name = kind == .cameras ? "Камера" : kind.title
-        if let who = participant {
+        if let local = entry.localName { name = local }
+        else if let who = participant {
           if let label = journal.participantTracks?[who] {
             name += " · " + MeetingLabel.display(label)
           } else {
@@ -284,7 +285,7 @@ struct MovieProject {
         lanes.append(Lane(id: lane, kind: kind, name: name, participantTrack: tracks.count == 1 ? tracks.first?.id : nil))
       }
       let suffix = entry.suffix
-      guard suffix.hasSuffix(".jitsi.mp4"), !suffix.contains("/"), !suffix.contains("\0"),
+      guard suffix.hasSuffix(entry.localName == nil ? ".jitsi.mp4" : ".screen.mp4"), !suffix.contains("/"), !suffix.contains("\0"),
         (suffix as NSString).lastPathComponent == suffix, suffix.utf8.count < 256 else {
         throw Failure("В журнале некорректное имя видеофрагмента № \(i + 1).")
       }

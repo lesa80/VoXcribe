@@ -49,13 +49,21 @@ struct MeetingManifest: Codable {
 
 struct Export {
   static let journalFile = "room.json"
+  static let screenFile = "screen.json"
+  static func screenURL(for audio: URL) -> URL {
+    audio.deletingPathExtension().appendingPathExtension(screenFile)
+  }
+  static func videoJournal(for audio: URL) -> URL {
+    let local = screenURL(for: audio)
+    return FileManager.default.fileExists(atPath: local.path) ? local : journalURL(for: audio)
+  }
   static func journalURL(for audio: URL) -> URL {
     audio.deletingPathExtension().appendingPathExtension("jitsi.json")
   }
   static func videoFiles(in folder: URL) throws -> [URL] {
     try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
       .filter { url in
-        guard url.lastPathComponent.hasSuffix(".jitsi.mp4") else { return false }
+        guard url.lastPathComponent.hasSuffix(".jitsi.mp4") || url.lastPathComponent.hasSuffix(".screen.mp4") else { return false }
         let attributes = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         return attributes.isRegularFile == true && attributes.isSymbolicLink == false
       }
@@ -122,6 +130,9 @@ struct Export {
       Int((try? String(contentsOf: folder.appendingPathComponent("frames"), encoding: .utf8)) ?? "")
       ?? 0
     let manifest = try MeetingManifest.load(folder)
+    let local = folder.appendingPathComponent(Self.screenFile)
+    let screen = manifest == nil && FileManager.default.fileExists(atPath: local.path)
+    let journal = screen ? local : folder.appendingPathComponent(Self.journalFile)
     let names = manifest?.names ?? trackLabels
     let meeting = manifest != nil || meetingMix != nil
     let keys =
@@ -145,9 +156,9 @@ struct Export {
     }
     defer { for (h, _) in handles { try? h.close() } }
     // An otherwise silent room can still have a presentation. Keep its audio timeline.
-    if handles.isEmpty, manifest != nil, frames > 0, try !Self.videoFiles(in: folder).isEmpty {
+    if handles.isEmpty, manifest != nil || screen, frames > 0, try !Self.videoFiles(in: folder).isEmpty {
       return try await encode(labels: ["Без звука"], frames: frames, meeting: true, makeMix: false,
-        journal: folder.appendingPathComponent(Self.journalFile), progress: progress) { range in
+        journal: journal, progress: progress) { range in
           [[Float](repeating: 0, count: range.count)]
         }
     }
@@ -161,7 +172,7 @@ struct Export {
       : handles.count == 2
     return try await encode(
       labels: labels, frames: frames, meeting: meeting, makeMix: makeMix,
-      journal: manifest == nil ? nil : folder.appendingPathComponent(Self.journalFile), progress: progress
+      journal: manifest != nil || screen ? journal : nil, progress: progress
     ) { range in
       try handles.map { h, packed -> [Float] in
         let data = try h.read(upToCount: range.count * (packed ? 2 : 4)) ?? Data()
@@ -281,7 +292,7 @@ struct Export {
           created.append(target)
         }
         if let journal, fm.fileExists(atPath: journal.path) {
-          let target = Self.journalURL(for: audio)
+          let target = journal.lastPathComponent == Self.screenFile ? Self.screenURL(for: audio) : Self.journalURL(for: audio)
           try fm.copyItem(at: journal, to: target)
           created.append(target)
         }
@@ -318,6 +329,8 @@ struct Export {
       let candidate = base.appendingPathExtension("m4a")
       if !fm.fileExists(atPath: candidate.path),
         !fm.fileExists(atPath: Self.journalURL(for: candidate).path),
+        !fm.fileExists(atPath: Self.screenURL(for: candidate).path),
+        !fm.fileExists(atPath: base.appendingPathExtension("screen.mp4").path),
         !fm.fileExists(atPath: base.appendingPathExtension("txt").path)
       {
         return candidate

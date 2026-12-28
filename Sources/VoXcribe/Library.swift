@@ -496,6 +496,8 @@ struct TrashDialog: View {
     let name = file.id.lastPathComponent
     let kind: (String, String)
     if name.hasSuffix(".jitsi.mp4") { kind = ("video", "Видео Jitsi Meet") }
+    else if name.hasSuffix(".screen.mp4") { kind = ("display", "Запись экрана") }
+    else if name.hasSuffix(".screen.json") { kind = ("clock", "Журнал записи экрана") }
     else if name.hasSuffix(".artifact.json") { kind = ("info.circle", "Сведения об артефакте") }
     else if name.hasSuffix(".artifact.md") || name.hasSuffix(".artifact.txt") { kind = ("doc.richtext", "Артефакт") }
     else if name.hasSuffix(".jitsi.json") { kind = ("person.2", "Журнал встречи") }

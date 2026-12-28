@@ -140,6 +140,81 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     return "Идёт запись"
   }
   private var session: Recorder?
+  @Published private(set) var screenPlan: ScreenPlan?
+  @Published private(set) var screenAudioApp: String?
+  @Published private(set) var screenCountdown = 0
+  private var displayCapture: DisplayCapture?
+  private var screenExports = [String: DisplayCapture]()
+  var screenFormat: ScreenQuality? { displayCapture?.quality }
+  var allowsScreen: Bool { !segmented && !meetingContext && !busy && !asking && pendingAutoStop == nil }
+  func cancelCountdown() { screenCountdown = 0 }
+
+  var displayCaptureSize: CGSize? { displayCapture?.size }
+
+  func configureScreen(_ plan: ScreenPlan, mic: Bool, sound: Bool, start: Bool) {
+    guard allowsScreen, mic || sound else { return }
+    guard phase == .recording else {
+      if sources[0] != mic { toggle(0) }
+      if sources[1] != sound { toggle(1) }
+      setScreen(plan)
+      if start && phase == .idle { perform(.start) }
+      return
+    }
+    asking = true
+    Task {
+      defer { asking = false }
+      do {
+        if mic && !sources[0] { try await microphone() }
+        guard phase == .recording, !meetingRecording, !segmented, let session else { return }
+        if mic && !sources[0] { try enable(0); sources[0] = true }
+        // Disconnect the previous scope before changing sources. Never silently widen it on failure.
+        if sources[1] && (!sound || screenAudioApp != plan.soundApp) {
+          session.disable(1)
+          meters.waveforms.clear(1)
+          sources[1] = false
+        }
+        let oldScope = screenAudioApp
+        screenAudioApp = plan.soundApp
+        if sound && !sources[1] {
+          do { try enable(1); sources[1] = true }
+          catch { screenAudioApp = oldScope; throw error }
+        }
+        if !mic && sources[0] { toggle(0) }
+        asking = false
+        setScreen(plan)
+      } catch {
+        if !sources.contains(true) && phase == .recording { pause() }
+        problem = error.localizedDescription
+      }
+    }
+  }
+
+  func setScreen(_ plan: ScreenPlan?) {
+    guard allowsScreen else { return }
+    if let session { displayCapture?.stop(at: session.seconds) }
+    screenPlan = plan
+    // Turning off the picture must never expand an app-only tap to all system audio.
+    if plan == nil && capturing { return }
+    let previous = screenAudioApp
+    screenAudioApp = plan?.soundApp
+    if previous != screenAudioApp && sources[1] { reconnect(1) }
+    if phase == .recording { startScreen() }
+  }
+
+  private func startScreen() {
+    guard let session, let screenPlan, !segmented, !meetingRecording else { return }
+    let capture = displayCapture ?? DisplayCapture(folder: session.folder)
+    displayCapture = capture
+    capture.onFailure = { [weak self, weak capture] reason in
+      guard let self, self.displayCapture === capture, let rec = self.session else { return }
+      capture?.stop(at: rec.seconds)
+      self.screenPlan = nil
+      self.problem = reason + " Запись звука продолжается."
+    }
+    do { try capture.start(screenPlan, recorder: session) }
+    catch { capture.onFailure?(error.localizedDescription) }
+  }
+
   private var timer: Timer?
   private var enabledAt = [0.0, 0.0]
   private var quitAfterSave = false
@@ -158,12 +233,12 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     case .idle where meetingContext:
       return conference.connected ? "В комнате · " + conference.recordingTitle : "Восстановление связи"
     case .idle: return sources.contains(true) ? "Готово к записи" : "Включите источник звука"
-    case .preparing: return "Подготовка…"
+    case .preparing: return screenCountdown > 0 ? "Запись через \(screenCountdown)…" : "Подготовка…"
     case .recording where meetingRecording:
       return conference.lost
         ? (conference.backupLive ? "Пишется только резерв" : "Связь прервана")
         : "Запись · " + conference.site.title
-    case .recording: return automatic ? autoLabel : "Идёт запись"
+    case .recording: return automatic ? autoLabel : (screenPlan == nil ? "Идёт запись" : "Запись экрана")
     case .paused: return "Запись приостановлена"
     case .saving: return "Сохраняем запись…"
     case .ready: return "Готово к транскрибации"
@@ -233,7 +308,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     guard let d = routes[i].selected else {
       throw Failure("\(routes[i].title). Подключите устройство или выберите другой источник звука.")
     }
-    try session?.enable(i, device: d, apps: segmented && i == 1 ? appFilter.ids : nil)
+    try session?.enable(i, device: d, apps: i == 1 ? (segmented ? appFilter.ids : screenAudioApp.map { [$0] }) : nil)
     enabledAt[i] = ProcessInfo.processInfo.systemUptime
   }
   func toggle(_ i: Int) {
@@ -364,7 +439,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     }
   }
   var canToggleSpeech: Bool {
-    !busy && !asking && pendingAutoStop == nil && conference.room == nil
+    !busy && !asking && pendingAutoStop == nil && conference.room == nil && screenPlan == nil
       && (speechEnabled || manualContinuation || sources.contains(true))
   }
 
@@ -388,6 +463,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
 
   func roomChanged() {
     if conference.room != nil {
+      if phase == .idle { screenPlan = nil; screenAudioApp = nil }
       if automatic && capturing {
         speechSuspended = phase == .recording || pendingAutoStop == .speech
         finish()
@@ -574,6 +650,19 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     Task { [self] in
       do {
         if sources[0] { try await microphone() }
+        if !continuing && !auto && screenPlan != nil {
+          for n in (1...3).reversed() {
+            screenCountdown = n
+            try await Task.sleep(for: .seconds(1))
+            guard screenCountdown != 0 else { phase = .idle; return }
+          }
+          screenCountdown = 0
+          guard conference.room == nil else {
+            screenPlan = nil
+            screenAudioApp = nil
+            throw Failure("Во время отсчёта началась встреча. Выберите источник записи ещё раз.")
+          }
+        }
         if automatic && conference.room != nil {
           if continuing {
             phase = .paused
@@ -592,6 +681,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
         session?.resume()
         for i in 0...1 where sources[i] { try enable(i) }
         phase = .recording
+        startScreen()
         changeIcon?()
         scheduleMeter()
       } catch {
@@ -671,6 +761,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     }
   }
   func pause() {
+    if let session { displayCapture?.stop(at: session.seconds) }
     if meetingRecording { conference.suspend() }
     timer?.invalidate()
     timer = nil
@@ -727,6 +818,11 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
       do { try conference.saveJournal(rec) }
       catch { problem = "Не удалось сохранить метаданные встречи. " + error.localizedDescription }
     }
+    let hadVideo = displayCapture != nil
+    if let displayCapture { screenExports[rec.folder.lastPathComponent] = displayCapture }
+    displayCapture = nil
+    screenPlan = nil
+    screenAudioApp = nil
     session = nil
     if segmented {
       phase = .saving
@@ -760,7 +856,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
       rec.folder,
       .automatic(
         rec.startedAt, directory: rec.destination,
-        prefix: meeting ? conference.recordingTitle : "Запись"))
+        prefix: meeting ? conference.recordingTitle : (hadVideo ? "Запись экрана" : "Запись")))
     restoreSpeechIfNeeded()
   }
   func recover() {
@@ -791,6 +887,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     Task { [self] in
       do {
         let videoOK = await conference.finalizeVideo(in: job.folder)
+        let screenOK = try await screenExports.removeValue(forKey: job.id)?.waitForFiles() ?? true
         let file = try await Export(folder: job.folder, destination: job.destination).save { [weak self] value in
           Task { @MainActor in
             if self?.exports.first?.id == job.id { self?.exportPercent = value }
@@ -801,10 +898,15 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
           && transcription.launch == nil && transcription.activeReview == nil && transcription.reply == nil
           && recordings.editing == nil && recordings.playing == nil
         let videos = (try? Export.videoFiles(in: job.folder)) ?? []
-        if FileManager.default.fileExists(atPath: job.folder.appendingPathComponent(Export.journalFile).path) {
+        if FileManager.default.fileExists(atPath: job.folder.appendingPathComponent(Export.screenFile).path) {
+          var ready: URL?
+          do { ready = try await ScreenMovie.publish(file) }
+          catch { problem = "Исходники сохранены. Соберите MP4 в монтаже. " + error.localizedDescription }
+          recordings.noteMeeting(for: file, videos: videos, ready: ready)
+        } else if FileManager.default.fileExists(atPath: job.folder.appendingPathComponent(Export.journalFile).path) {
           recordings.noteMeeting(for: file, videos: videos)
         }
-        if !videoOK {
+        if !videoOK || !screenOK {
           problem = "Аудиозапись сохранена. Часть видео не удалось записать. Проверьте файлы рядом с аудио."
         }
         recordings.add(file, select: follow)
