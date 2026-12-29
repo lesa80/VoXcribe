@@ -148,7 +148,7 @@ extension Session {
     if capturing || busy || pendingSaves > 0 || pendingAutoStop != nil || meetingRecording {
       return waiting ? "Перед обновлением отключите ожидание речи." : "Завершите запись и дождитесь её сохранения."
     }
-    if !exports.isEmpty || recordings.exporting || recordings.deleting || recordings.merging ||
+    if transcription.importing != nil || !exports.isEmpty || recordings.exporting || recordings.deleting || recordings.merging ||
         recordings.movieJob.busy || recordings.editing?.saving == true {
       return "Дождитесь завершения работы с файлами."
     }

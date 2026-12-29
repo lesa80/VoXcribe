@@ -152,8 +152,9 @@ struct MovieComposition {
     mix.inputParameters = params
     var instructions = [AVVideoCompositionInstructionProtocol]()
     var slots = [AVMutableCompositionTrack]()
-    var inputs = [project.audioFile, project.journalFile]
-    var used = Set<Int>()
+    var inputs = [project.audioFile]
+    if project.journalFile != project.audioFile { inputs.append(project.journalFile) }
+    var used = Set(inputs.map(\.id))
     for shot in plan.shots {
       try Task.checkCancellation()
       let start = time(shot.range.lowerBound)
@@ -176,7 +177,7 @@ struct MovieComposition {
           guard let source = part.track, let interval = part.interval, let stamp = part.stamp else {
             throw Failure("Не найден \(part.url.lastPathComponent).")
           }
-          if used.insert(part.id).inserted { inputs.append(stamp) }
+          if used.insert(stamp.id).inserted { inputs.append(stamp) }
           let offset = time(part.sourceStart + shot.range.lowerBound - interval.range.lowerBound)
           do {
             try track.insertTimeRange(CMTimeRange(start: offset, duration: span.duration), of: source, at: start)

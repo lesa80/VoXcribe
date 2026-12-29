@@ -85,7 +85,9 @@ enum MeetingTest {
     else {
       throw Failure("Ошибка выбора дорожек для копии")
     }
-    let merged = try await Media(Merge.save([url, copy], in: folder))
+    let choices = try await Merge.inspect([url, copy])
+    precondition(choices.count == 3)
+    let merged = try await Media(Merge.save([url, copy], in: folder, joining: Set(choices.map(\.id))))
     guard merged.defaultIDs.count == 4, merged.tracks.count == 6, abs(merged.duration - 4) < 0.2
     else { throw Failure("Ошибка объединения встреч") }
     print("Jitsi: 6 дорожек, 4 имени, резерв вне микса и ASR, синхронизация и копия проверены")

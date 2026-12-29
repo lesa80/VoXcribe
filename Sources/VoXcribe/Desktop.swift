@@ -287,9 +287,10 @@ extension NSToolbarItem.Identifier {
         accessibilityDescription: visible ? "Закрыть настройки" : "Настройки")
       self?.settingsItem.toolTip = visible ? "Закрыть настройки (Esc)" : "Настройки (⌘,)"
     }.store(in: &subscriptions)
-    state.transcription.$phase.receive(on: DispatchQueue.main).sink { [weak self] _ in
-      self?.updateImport()
-    }.store(in: &subscriptions)
+    state.transcription.$phase.combineLatest(state.transcription.$importing)
+      .receive(on: DispatchQueue.main).sink { [weak self] _ in
+        self?.updateImport()
+      }.store(in: &subscriptions)
   }
 
   private func askAboutAutoRecording(_ mode: Session.AutoStop) {
@@ -506,7 +507,8 @@ extension NSToolbarItem.Identifier {
   }
 
   private func updateImport() {
-    let available = ![Phase.running, .preparing].contains(state.transcription.phase)
+    let job = state.transcription
+    let available = job.importing == nil && ![Phase.running, .preparing].contains(job.phase)
     importCommand?.isEnabled = available
     importItem.isEnabled = available
   }
@@ -601,8 +603,8 @@ extension NSToolbarItem.Identifier {
   }
   @objc private func choose() {
     showMain()
-    state.transcription.choose()
-    if state.transcription.showing {
+    state.transcription.choose(in: state.recordingFolder.url)
+    if state.transcription.importReview != nil {
       state.hideLibrary = false
       expandLibrary()
     }
@@ -693,6 +695,14 @@ extension NSToolbarItem.Identifier {
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    if state.transcription.importing != nil {
+      showMain()
+      let alert = NSAlert()
+      alert.messageText = "Идёт импорт"
+      alert.informativeText = "Дождитесь окончания импорта или отмените его в главном окне."
+      alert.runModal()
+      return .terminateCancel
+    }
     if state.recordings.deleting || state.recordings.editing?.saving == true {
       return .terminateCancel
     }

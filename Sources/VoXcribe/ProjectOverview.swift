@@ -19,7 +19,7 @@ struct ProjectSummary {
   var versionDetails = [URL: Version]()
   var speakers = [TranscriptDocument.Voice]()
   var tracks = [String]()
-  var videos = [VideoClip]()
+  var videoCount = 0
   var issue: String?
 
   static func load(_ file: URL, versions: [URL]) async -> Self {
@@ -28,7 +28,7 @@ struct ProjectSummary {
       let media = try await Media(file)
       info.media = media
       info.tracks = media.tracks.map { media.label(for: $0) }
-      info.videos = MovieProject.videoClips(file)
+      info.videoCount = await MovieProject.videoCount(file)
       var participants = [TranscriptDocument.Voice]()
       for path in versions.reversed() {
         try Task.checkCancellation()
@@ -102,7 +102,7 @@ struct ProjectOverview: View {
       let value = await withTaskCancellationHandler { await load.value } onCancel: { load.cancel() }
       guard !Task.isCancelled else { return }
       summary = value
-      await files.checkVideo(file)
+      await files.checkVideo(file, count: value.videoCount)
     }
   }
 

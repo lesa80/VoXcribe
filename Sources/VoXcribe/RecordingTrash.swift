@@ -40,12 +40,14 @@ struct RecordingTrash: Identifiable {
   }
   let id = UUID()
   let merged: File?
+  private let mergedFiles: [File]
   let sources: [File]
   let artifacts: [File]
   private let owners: [URL: Set<URL>]
 
   init(_ urls: [URL], history: [String: [String]], merged: File? = nil) throws {
     self.merged = merged
+    mergedFiles = try (merged.flatMap { history[$0.id.path] } ?? []).map { try File(URL(fileURLWithPath: $0)) }
     sources = try urls.map(File.init)
     let selected = Set(urls.map(\.path))
     guard merged.map({ selected.contains($0.id.path) }) != true else {
@@ -96,6 +98,7 @@ struct RecordingTrash: Identifiable {
     if let merged {
       do {
         try merged.validate()
+        for file in mergedFiles { try file.validate() }
         for source in sources { try source.validate() }
       } catch {
         result.errors.append("Объединённая запись или исходники изменились. Файлы сохранены.")

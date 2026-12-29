@@ -159,18 +159,15 @@ struct Clip: Identifiable {
   @Published var movieEditor: MovieEditor?
   private var movieChoices = [URL: MoviePreset]()
 
-  func checkVideo(_ file: URL?) async {
+  func checkVideo(_ file: URL?, count: Int? = nil) async {
     if let editor = movieEditor, editor.url == file { return }
     closeMovie()
     videoFor = nil
-    guard let file, file.pathExtension.lowercased() == "m4a" else { return }
+    guard let file else { return }
     let linked = texts[file.path]?.contains { $0.hasSuffix(".jitsi.mp4") || $0.hasSuffix(".screen.mp4") } == true
-    if linked {
-      videoFor = file
-    } else {
-      let found = await Task.detached(priority: .utility) { MovieProject.hasVideo(file) }.value
-      if found && !Task.isCancelled { videoFor = file }
-    }
+    if let count { videoFor = linked || count > 0 ? file : nil }
+    else if linked { videoFor = file }
+    else if await MovieProject.videoCount(file) > 0 && !Task.isCancelled { videoFor = file }
   }
 
   func showMovie(_ file: URL) {
@@ -352,6 +349,9 @@ struct Clip: Identifiable {
     let artifacts = [Export.videoJournal(for: file)] + [ready].compactMap { $0 } + videos.map {
       Export.videoURL(for: file, suffix: $0.lastPathComponent)
     }
+    noteArtifacts(artifacts, for: file)
+  }
+  private func noteArtifacts(_ artifacts: [URL], for file: URL) {
     for url in artifacts where !texts[file.path, default: []].contains(url.path) {
       texts[file.path, default: []].append(url.path)
     }
@@ -602,20 +602,7 @@ struct Clip: Identifiable {
     }
     seek(url, to: seconds, play: play)
   }
-  func pick() {
-    let panel = NSOpenPanel()
-    panel.title = "Добавить файлы к выбору"
-    panel.allowedContentTypes = [.audio, .movie, .video]
-    panel.allowsMultipleSelection = true
-    panel.level = .modalPanel
-    if panel.runModal() == .OK {
-      for url in panel.urls {
-        add(url, select: false)
-        if !selection.contains(url) { selection.append(url) }
-      }
-    }
-  }
-  func combine(in directory: URL, job: Transcription) {
+  func combine(in directory: URL, job: Transcription, joining: Set<Merge.Match.ID> = []) {
     let inputs = selection
     guard !merging, !deleting, !exporting, inputs.count > 1 else { return }
     let cleanup = cleanupAfterMerge
@@ -625,8 +612,16 @@ struct Clip: Identifiable {
       let result: URL
       let originals = cleanup ? (try? inputs.map(RecordingTrash.File.init)) : nil
       do {
-        // The exporter verifies track count and duration before publishing the M4A.
-        result = try await Merge.save(inputs, in: directory)
+        let expected = inputs.flatMap { file in
+          (texts[file.path] ?? []).filter {
+            ($0.hasSuffix(".screen.mp4") || $0.hasSuffix(".jitsi.mp4")) && $0 != ScreenMovie.movieURL(file).path
+          }
+        }
+        let project = try await Merge.saveProject(inputs, in: directory, expectedVideos: Set(expected), joining: joining)
+        result = project.audio
+        if !project.videos.isEmpty {
+          noteArtifacts([Export.videoJournal(for: result)] + project.videos, for: result)
+        }
       } catch {
         processing = nil
         merging = false

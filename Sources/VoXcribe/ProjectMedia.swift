@@ -219,8 +219,8 @@ struct ProjectVideo: View {
       } else { ProgressView("Читаем видео…") }
     }.task(id: reload) {
       issue = nil
-      guard MovieProject.hasVideo(file) || !MovieProject.videoClips(file).isEmpty else {
-        issue = "В этом проекте нет видео. Для следующей встречи выберите источники в настройках Jitsi."
+      guard await MovieProject.videoCount(file) > 0 else {
+        issue = "В этом проекте нет видео."
         return
       }
       do {
@@ -250,7 +250,13 @@ struct ProjectVideo: View {
     let changed = current != part.id
     if changed {
       player.isMuted = true
-      player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
+      let item = AVPlayerItem(asset: asset)
+      if let selected = part.track, part.url == file, lanes.count > 1 {
+        for track in item.tracks where track.assetTrack?.mediaType == .video {
+          track.isEnabled = track.assetTrack?.trackID == selected.trackID
+        }
+      }
+      player.replaceCurrentItem(with: item)
       current = part.id
     }
     let time = position - interval.range.lowerBound + part.sourceStart

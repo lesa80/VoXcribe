@@ -132,12 +132,8 @@ struct EditAudio {
 
   static func load(_ url: URL) async throws -> EditAudio {
     let media = try await Media(url)
-    var tracks = media.tracks
-    if tracks.count == 3 && Set(tracks.map(\.label)) == Set(Export.labels + ["Микс"]) {
-      tracks.removeAll { $0.label == "Микс" }
-    }
-    let meetingMix = media.isMeeting ? tracks.contains { $0.label == MeetingLabel.mix } : nil
-    if media.isMeeting { tracks.removeAll { $0.label == MeetingLabel.mix } }
+    var tracks = media.sourceTracks
+    let meetingMix = media.isMeeting ? tracks.count < media.tracks.count : nil
     if tracks.map(\.label) == Array(Export.labels.reversed()) { tracks.reverse() }
     var channels = [Channel]()
     let frames = Int((media.duration * Double(rate)).rounded())
@@ -218,7 +214,7 @@ struct EditAudio {
     let mix =
       meeting
       ? (includeMix ?? meetingMix ?? false) && included.contains { $0.title != MeetingLabel.backup }
-      : included.count == 2
+      : included.count >= 2
     return try await Export(folder: url.deletingLastPathComponent(), destination: destination)
       .encode(
         labels: included.map(\.title), frames: range.count, meeting: meeting, makeMix: mix

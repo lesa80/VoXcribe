@@ -625,25 +625,50 @@ struct Widget: View {
   }
 
   private var workspaceWithDialogs: some View {
-    content.overlay(
+    VStack(spacing: 0) {
+      if !job.exportedVideos.isEmpty {
+        HStack {
+          Text("Сохранено видео без звука · \(job.exportedVideos.count)").lineLimit(2)
+          Spacer(minLength: 0)
+          Button("В Finder") { NSWorkspace.shared.activateFileViewerSelecting(job.exportedVideos) }.actionStyle()
+          Button { job.exportedVideos = [] } label: {
+            Image(systemName: "xmark")
+          }.actionStyle(icon: true).accessibilityLabel("Закрыть")
+        }.padding(10)
+        Divider()
+      }
+      if let work = job.importing {
+        ImportStatus(job: work)
+        Divider()
+      }
+      content
+    }.overlay(
       RoundedRectangle(cornerRadius: 20).strokeBorder(
         state.dropping ? Color.accentColor : .clear, lineWidth: 3
       ).allowsHitTesting(false)
     )
     .onDrop(of: [.fileURL], isTargeted: $state.dropping) { items in
-      guard ![Phase.running, .preparing].contains(job.phase), let first = items.first else {
-        return false
-      }
-      first.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
-        if let data, let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL {
-          DispatchQueue.main.async {
-            state.hideLibrary = false
-            state.showRecordings?()
-            job.open(url, destination: .overview)
+      guard job.canImport, !items.isEmpty else { return false }
+      Task { @MainActor in
+        var urls = [URL]()
+        for item in items {
+          let data: Data? = await withCheckedContinuation { continuation in
+            item.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
+              continuation.resume(returning: data)
+            }
+          }
+          if let data, let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL {
+            urls.append(url)
           }
         }
+        state.hideLibrary = false
+        state.showRecordings?()
+        job.importFiles(urls, in: state.recordingFolder.url, adding: files.multi)
       }
       return true
+    }
+    .sheet(item: $job.importReview) { review in
+      ImportReviewSheet(review: review, job: job)
     }
     .sheet(item: $job.launch) { launch in
       LanguageSheet(job: job, launch: launch)

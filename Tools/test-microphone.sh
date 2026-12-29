@@ -20,7 +20,7 @@ if [ ! -d "$app" ] || [ Sources/VoXcribe/ModelPaths.swift -nt "$app" ]; then
   plutil -replace NSMicrophoneUsageDescription -string 'Нажмите «Разрешить», чтобы начать проверку на 72 секунды. Первые 12 секунд не говорите, затем следуйте подсказкам. Звук будет удалён после проверки.' "$p"
   plutil -remove NSAudioCaptureUsageDescription "$p"
   cp -R "$r"/{VoXcribe.icns,Silero-LICENSE,FluidAudio-LICENSE} "$tmp/Contents/Resources/"
-  swiftc -O -D MICROPHONE_TEST -swift-version 5 -target arm64-apple-macos26.0 Sources/VoXcribe/{Media,ModelPaths,Recorder,RecordingFolder,Writer,GigaAM,Silero,SpeechGate,AutoRecording,AppFilter,Merge}.swift Tools/MicCheck/*.swift -o "$tmp/Contents/MacOS/MicCheck"
+  swiftc -O -D MICROPHONE_TEST -swift-version 5 -target arm64-apple-macos26.0 Sources/VoXcribe/{Media,ModelPaths,Recorder,RecordingFolder,Writer,GigaAM,Silero,SpeechGate,AutoRecording,AppFilter,Merge,VideoSource,RecordingTrash}.swift Tools/MicCheck/*.swift -o "$tmp/Contents/MacOS/MicCheck"
   codesign --force --sign - "$tmp"
   codesign --verify --strict "$tmp"
   if [ -d "$app" ]; then mv "$app" "$stage/Previous.app.backup"; fi

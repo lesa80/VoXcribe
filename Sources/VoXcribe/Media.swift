@@ -29,7 +29,7 @@ struct Track: Identifiable {
   enum ChatRole { case microphone, localParticipant, other }
 
   // The meeting recorder reserves this track title for the local participant.
-  // Merging a meeting with a room recording also prefixes the ordinary microphone.
+  // Older merged projects may also prefix the ordinary microphone.
   var chatRole: ChatRole {
     if label == MeetingLabel.prefix + MeetingLabel.localName { return .localParticipant }
     if MeetingLabel.display(label) == "Микрофон" { return .microphone }
@@ -42,6 +42,8 @@ struct Media {
   let asset: AVURLAsset
   let tracks: [Track]
   let fileNumber: UInt64?
+  static let mixMarker = "VoXcribe playback mix"
+  private let mixIndex: Int?
 
   func chatRole(for track: Int?) -> Track.ChatRole {
     guard let track, tracks.indices.contains(track) else { return .other }
@@ -57,13 +59,15 @@ struct Media {
   var isMeeting: Bool {
     tracks.contains { $0.label.hasPrefix(MeetingLabel.prefix) || $0.label == MeetingLabel.backup }
   }
+  // VoXcribe writes the derived playback mix first. Never mix it back into its sources.
+  var sourceTracks: [Track] {
+    guard let mixIndex else { return tracks }
+    return tracks.filter { $0.id != mixIndex }
+  }
   var defaultIDs: Set<Int> {
-    let all = Set(tracks.map(\.label))
-    if isMeeting {
-      return Set(tracks.filter { $0.label.hasPrefix(MeetingLabel.prefix) }.map(\.id))
-    }
-    if all.isSuperset(of: ["Микрофон", "Система", "Микс"]) {
-      return Set(tracks.filter { $0.label != "Микс" }.map(\.id))
+    let sources = sourceTracks
+    if isMeeting || sources.count < tracks.count {
+      return Set(sources.filter { $0.label != MeetingLabel.backup }.map(\.id))
     }
     return Set(tracks.prefix(1).map(\.id))
   }
@@ -72,10 +76,16 @@ struct Media {
     let audio = try await source.loadTracks(withMediaType: .audio)
     guard !audio.isEmpty else { throw Failure("В файле нет доступного звука.") }
     var list = [Track]()
+    var mix: Int?
     for (i, t) in audio.enumerated() {
       let metadata = (try? await t.load(.commonMetadata)) ?? []
       let title = metadata.first(where: { $0.commonKey == .commonKeyTitle })
       let name = try? await title?.load(.stringValue)
+      if i == 0, audio.count > 1, name == "Микс" || name == MeetingLabel.mix,
+        let description = metadata.first(where: { $0.commonKey == .commonKeyDescription }),
+        (try? await description.load(.stringValue)) == Self.mixMarker {
+        mix = i
+      }
       let lang = try? await t.load(.languageCode)
       let suffix = (lang != nil && lang != "und") ? " · " + (lang ?? "") : ""
       list.append(Track(id: i, label: name ?? "Дорожка \(i+1)" + suffix, audio: t))
@@ -86,6 +96,13 @@ struct Media {
     duration = d
     asset = source
     tracks = list
+    // Older recordings have no explicit marker. Only infer a mix in known layouts.
+    if mix == nil, list.count == 3, Set(list.map(\.label)) == ["Микс", "Микрофон", "Система"] {
+      mix = list.first { $0.label == "Микс" }?.id
+    } else if mix == nil, list.contains(where: { $0.label.hasPrefix(MeetingLabel.prefix) }) {
+      mix = list.first { $0.label == MeetingLabel.mix }?.id
+    }
+    mixIndex = mix
     fileNumber = (try? FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber)?.uint64Value
   }
 }

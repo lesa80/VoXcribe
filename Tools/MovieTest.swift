@@ -695,7 +695,235 @@ enum MovieTest {
     for t in [0.5, 2.1] { _ = try await gen.image(at: CMTime(seconds: t, preferredTimescale: 600)) }
     let result = try await Media(ready)
     precondition(result.tracks.count == 1 && abs(result.duration - 3) < 0.1)
+    try await verifyImport(ready, in: folder)
+    try await verifyMerge(audio, ready, in: folder)
     print("PASS local display/window MP4, static frame, source switch, sound, gaps and separate editing lanes")
+  }
+
+  private static func verifyImport(_ movie: URL, in folder: URL) async throws {
+    let fm = FileManager.default
+    let originalPlan = try await MediaImport.inspect(movie, bin: nil)
+    let direct = try await MediaImport.prepare(originalPlan, in: folder) { _ in
+      preconditionFailure("Native movie should not trigger FFmpeg")
+    }
+    let directProject = try await MovieProject.load(direct)
+    precondition(direct == movie && directProject.parts.count == 1)
+    _ = try await MovieComposition.build(directProject, directProject.initial)
+    guard let bin = MediaImport.tools else {
+      print("SKIP optional FFmpeg conversion (not installed)")
+      return
+    }
+    let dir = folder.appendingPathComponent("Import")
+    try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+    let source = dir.appendingPathComponent("Тест '1' & 2.mkv")
+    let existing = source.deletingPathExtension().appendingPathExtension("mp4")
+    try Data("keep".utf8).write(to: existing)
+    let process = Process()
+    process.executableURL = bin.appendingPathComponent("ffmpeg")
+    process.arguments = ["-nostdin", "-v", "error", "-i", movie.path,
+      "-map", "0:v:0", "-map", "0:a:0", "-map", "0:a:0", "-c:v", "ffv1", "-c:a", "pcm_s16le", source.path]
+    try process.run()
+    process.waitUntilExit()
+    precondition(process.terminationStatus == 0)
+    let original = try RecordingTrash.File(source)
+    do {
+      _ = try await MediaImport.inspect(source, bin: nil)
+      preconditionFailure("Accepted incompatible file without converter")
+    } catch let error as Failure { precondition(error.localizedDescription.contains("FFmpeg")) }
+    let plan = try await MediaImport.inspect(source)
+    precondition(plan.audio == 2 && plan.video == 1 && !plan.native)
+    let before = try fm.contentsOfDirectory(atPath: dir.path).sorted()
+    let cancelled = Task {
+      try await MediaImport.prepare(plan, in: dir) { update in
+        if update.seconds > 0 { withUnsafeCurrentTask { $0?.cancel() } }
+      }
+    }
+    do {
+      _ = try await cancelled.value
+      preconditionFailure("Cancelled import returned a file")
+    } catch is CancellationError {}
+    let after = try fm.contentsOfDirectory(atPath: dir.path).sorted()
+    precondition(before == after)
+    let converted = try await MediaImport.prepare(plan, in: dir) { _ in }
+    try original.validate()
+    let protected = try Data(contentsOf: existing)
+    precondition(protected == Data("keep".utf8) && converted.lastPathComponent == "Тест '1' & 2 (2).mp4")
+    let project = try await MovieProject.load(converted)
+    precondition(project.voices.count == 2 && project.lanes.count == 1)
+    precondition(abs(project.media.duration - directProject.media.duration) < 0.15)
+    _ = try await MovieComposition.build(project, project.initial)
+    var selection = plan
+    selection.selected = [plan.streams.last!.id]
+    let onlyAudio = try await MediaImport.prepare(selection, in: dir) { _ in }
+    let audio = try await Media(onlyAudio)
+    let videoCount = await MovieProject.videoCount(onlyAudio)
+    precondition(onlyAudio.pathExtension == "m4a" && audio.tracks.count == 1 && videoCount == 0)
+    selection.selected = [plan.streams.first!.id]
+    let onlyVideo = try await MediaImport.prepare(selection, in: dir) { _ in }
+    let silent = try await AVURLAsset(url: onlyVideo).loadTracks(withMediaType: .audio)
+    precondition(silent.isEmpty && onlyVideo.pathExtension == "mp4")
+    var native = try await MediaImport.inspect(converted)
+    precondition(native.native && !native.needsFolder)
+    native.copyOriginal = true
+    let copy = try await MediaImport.prepare(native, in: dir) { _ in preconditionFailure("Copy was converted") }
+    precondition(copy != converted && fm.contentsEqual(atPath: converted.path, andPath: copy.path))
+    native.selected.remove(native.streams.last!.id)
+    let subset = try await MediaImport.prepare(native, in: dir) { _ in }
+    let reduced = try await MovieProject.load(subset)
+    precondition(reduced.voices.count == 1 && reduced.lanes.count == 1)
+    selection.selected = []
+    do {
+      _ = try await MediaImport.prepare(selection, in: dir) { _ in }
+      preconditionFailure("Empty selection was accepted")
+    } catch is Failure {}
+    print("PASS import preview, selection, audio-only, video-only, copy, direct import, cancellation and collision")
+  }
+
+  private static func verifyTrackChoices(_ dir: URL, video: URL) async throws {
+    precondition(Merge.baseName("Анна_Иванова (1) (2)") == "Анна Иванова")
+    precondition(Merge.baseName(" Анна   Иванова [10] ") == "Анна Иванова")
+    precondition(Merge.baseName("Камера 2") == "Камера 2")
+    precondition(Merge.baseName("Jitsi · Вы (2)") != "Jitsi · Вы")
+    let person = "Jitsi · Анна Иванова"
+    let alias = "Jitsi · анна_Иванова (1)"
+    let first = dir.appendingPathComponent("Calls.m4a")
+    let next = dir.appendingPathComponent("Later.m4a")
+    let labels = [alias, person, "Jitsi · Борис", "Jitsi · Борис (2)"]
+    _ = try await Export(folder: dir, destination: .chosen(first)).encode(
+      labels: labels, frames: 96000, meeting: true, makeMix: true
+    ) { range in
+      let tone = range.map { Float(sin(Double($0) * 0.1)) * 0.15 }
+      return [zip(range, tone).map { $0.0 > 60000 ? $0.1 : 0 },
+        zip(range, tone).map { $0.0 < 36000 ? $0.1 : 0 }, tone, tone]
+    }
+    _ = try await Export(folder: dir, destination: .chosen(next)).encode(
+      labels: ["Jitsi · Анна_Иванова (3)"], frames: 48000, meeting: true, makeMix: true
+    ) { range in [range.map { Float(sin(Double($0) * 0.1)) * 0.15 }] }
+    let clips = [VideoClip(suffix: "a.jitsi.mp4", source: .cameras, participant: "a",
+      audioSeconds: 0, width: 320, height: 180, duration: 0.75),
+      VideoClip(suffix: "b.jitsi.mp4", source: .cameras, participant: "b",
+      audioSeconds: 1, width: 320, height: 180, duration: 0.75)]
+    for clip in clips { try FileManager.default.copyItem(at: video, to: clip.file(for: first)) }
+    let journal = VideoJournal(videoClips: clips, participantTracks: ["a": person, "b": alias])
+    try JSONEncoder().encode(journal).write(to: Export.journalURL(for: first))
+    let files = [first, next]
+    let matches = try await Merge.inspect(files)
+    guard matches.count == 2, let camera = matches.first(where: \.isVideo),
+      let voice = matches.first(where: { !$0.isVideo }), voice.tracks.count == 3,
+      voice.title == "Анна Иванова", camera.tracks.count == 2 else {
+      throw Failure("Неверные совпадения дорожек \(matches.map { ($0.title, $0.tracks.count) })")
+    }
+    let separate = try await MovieProject.load(Merge.save(files, in: dir))
+    precondition(separate.voices.count == 5 && separate.lanes.count == 2)
+    let audioOnly = try await MovieProject.load(Merge.save(files, in: dir, joining: [voice.id]))
+    precondition(audioOnly.lanes.count == 2 && audioOnly.voices.count == 3)
+    precondition(audioOnly.lanes.allSatisfy { $0.participantTrack == audioOnly.voices[0].id })
+    let reversed = try await Merge.inspect(files.reversed())
+    precondition(Set(reversed.map(\.id)) == Set(matches.map(\.id)))
+    let both = try await MovieProject.load(Merge.save(files, in: dir, joining: [voice.id, camera.id]))
+    precondition(both.lanes.count == 1 && both.lanes[0].parts.count == 2)
+    precondition(both.lanes[0].name == "Камера · Анна Иванова")
+    precondition(both.voices.map(\.label) == [person, labels[2], labels[3]])
+    precondition(both.lanes[0].participantTrack == both.voices[0].id)
+    let reader = try PCMReader(both.media, both.voices[0], sampleRate: 48000)
+    var samples = [Float]()
+    while let packet = try await reader.packet() { samples += packet }
+    for pos in [12000, 72000, 109000] {
+      precondition(samples[pos..<(pos + 5000)].map { abs($0) }.max()! > 0.1)
+    }
+    precondition(samples[44000..<49000].allSatisfy { abs($0) < 0.001 })
+    print("PASS matching numbered names, overlapping voices, partial choice, reordering, camera links and sound")
+  }
+
+  private static func verifyMerge(_ screen: URL, _ movie: URL, in folder: URL) async throws {
+    let fm = FileManager.default
+    let dir = folder.appendingPathComponent("Merge")
+    try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+    func audio(_ name: String, labels: [String], meeting: Bool = false) async throws -> URL {
+      let url = dir.appendingPathComponent(name + ".m4a")
+      return try await Export(folder: dir, destination: .chosen(url)).encode(
+        labels: labels, frames: 48000, meeting: meeting, makeMix: meeting
+      ) { range in
+        labels.indices.map { i in
+          range.map { Float(sin(Double($0) * 0.1)) * Float(i + 1) * 0.1 }
+        }
+      }
+    }
+    let plain = try await audio("Plain", labels: ["Микрофон", "Гость", "Гость"])
+    let extra = try await audio("Extra", labels: ["Система"])
+    let imported = try await audio("Imported", labels: ["Микс", "Комментарий"])
+    let preserved = try await Media(Merge.save([imported, extra], in: dir))
+    precondition(preserved.sourceTracks.map(\.label) == ["Микс (источник)", "Комментарий", "Система"])
+    let joined = try await Merge.save([plain, extra], in: dir)
+    let sound = try await Media(joined)
+    precondition(sound.tracks.map(\.label) == ["Микс", "Микрофон", "Гость", "Гость", "Система"])
+    precondition(sound.defaultIDs == [1, 2, 3, 4])
+    let edit = try await EditAudio.load(joined)
+    precondition(edit.channels.count == 4)
+    for track in sound.sourceTracks {
+      let reader = try PCMReader(sound, track, sampleRate: 48000)
+      var samples = [Float]()
+      while let packet = try await reader.packet() { samples += packet }
+      let early = samples[12000..<24000].map { abs($0) }.max()!
+      let late = samples[60000..<72000].map { abs($0) }.max()!
+      precondition(abs(early - (track.id == 4 ? 0 : Float(track.id) * 0.1)) < 0.03)
+      precondition(abs(late - (track.id == 4 ? 0.1 : 0)) < 0.03)
+    }
+
+    let person = MeetingLabel.prefix + "Гость"
+    let meeting = try await audio("Meeting", labels: [person, MeetingLabel.backup], meeting: true)
+    let clip = VideoClip(suffix: "1.jitsi.mp4", source: .cameras, participant: "0",
+      audioSeconds: -0.1, width: 320, height: 180)
+    let second = VideoClip(suffix: "2.jitsi.mp4", source: .screen, participant: "0",
+      audioSeconds: 0.75, width: 320, height: 180)
+    let journal = VideoJournal(videoClips: [clip, second], participantTracks: ["0": person])
+    try JSONEncoder().encode(journal).write(to: Export.journalURL(for: meeting))
+    let source = try MovieProject.videoClips(screen)[0].file(for: screen)
+    try await verifyTrackChoices(dir, video: source)
+    let firstFile = try clip.file(for: meeting), secondFile = try second.file(for: meeting)
+    try fm.copyItem(at: source, to: firstFile)
+    let before = try fm.contentsOfDirectory(atPath: dir.path).sorted()
+    do {
+      _ = try await Merge.save([joined, meeting], in: dir)
+      preconditionFailure("Missing video was silently dropped")
+    } catch let error as Failure {
+      precondition(error.localizedDescription.contains(secondFile.lastPathComponent))
+    }
+    let after = try fm.contentsOfDirectory(atPath: dir.path).sorted()
+    precondition(before == after)
+    try fm.copyItem(at: source, to: secondFile)
+    let inputs = [joined, meeting, screen]
+    let matches = try await Merge.inspect(inputs)
+    precondition(Set(matches.map(\.title)) == ["Микрофон", "Система"])
+    let result = try await Merge.saveProject(inputs, in: dir, joining: Set(matches.map(\.id)))
+    precondition(result.videos.count == 4 && Set(result.videos).count == 4)
+    let history = [result.audio.path: ([Export.videoJournal(for: result.audio)] + result.videos).map(\.path)]
+    let plan = try RecordingTrash([plain, joined], history: history, merged: RecordingTrash.File(result.audio))
+    let projectFiles = try RecordingTrash([result.audio], history: history)
+    precondition(projectFiles.artifacts.count == 5)
+    for path in [firstFile, secondFile, meeting, Export.journalURL(for: meeting)] { try fm.removeItem(at: path) }
+    let project = try await MovieProject.load(result.audio)
+    precondition(project.parts.map(\.url) == result.videos && project.lanes.count == 4)
+    precondition(project.media.sourceTracks.count == 6 && project.voices.count == 5)
+    let voice = project.voices.first { $0.label == person }!.id
+    precondition(project.lanes.filter { $0.participantTrack == voice }.count == 2)
+    precondition(abs(project.parts[0].sourceStart - 0.1) < 0.001)
+    let expected = [2.0..<2.9, 2.75..<3.0, 3.2..<4.2, 4.6..<5.6]
+    for (part, range) in zip(project.parts, expected) {
+      let actual = part.interval!.range
+      precondition(abs(actual.lowerBound - range.lowerBound) < 0.001)
+      precondition(abs(actual.upperBound - range.upperBound) < 0.001)
+    }
+    let again = try await MovieProject.load(Merge.save([extra, result.audio, movie], in: dir))
+    precondition(again.parts.count == 5 && again.parts.allSatisfy { $0.issue == nil })
+    precondition(abs(again.parts[0].sourceStart - 0.1) < 0.001)
+    precondition(abs(again.parts[1].interval!.range.upperBound - 4) < 0.001)
+    precondition(again.parts.last!.interval!.range.lowerBound >= 6.999)
+    precondition(again.media.tracks.filter { $0.label == "Гость" }.count == 2)
+    try fm.removeItem(at: result.videos[0])
+    let blocked = await plan.move(includeArtifacts: true) { _ in preconditionFailure("Unsafe cleanup") }
+    precondition(!blocked.errors.isEmpty)
+    print("PASS multitrack merge, duplicates, silence, copied Jitsi and screen clips, trim, re-merge and embedded MP4")
   }
 
   static func run(in folder: URL) async throws {

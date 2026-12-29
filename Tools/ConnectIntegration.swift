@@ -1278,6 +1278,24 @@ import SwiftUI
                 exit(4)
               }
             }
+            files.cleanupAfterMerge = false
+            files.add(output)
+            files.selection = [output, latest]
+            files.combine(in: folder, job: job)
+            while files.merging { try await Task.sleep(nanoseconds: 20_000_000) }
+            guard let merged = files.current?.id, merged != latest, merged != output else {
+              throw Failure(files.problem ?? "Missing merged project")
+            }
+            let joined = try await MovieProject.load(merged)
+            await files.checkVideo(merged)
+            precondition(files.videoFor == merged && joined.parts.count == clips.count + 1)
+            precondition(files.hasArtifact(joined.journalFile.id, for: merged))
+            precondition(joined.parts.allSatisfy { files.hasArtifact($0.url, for: merged) && $0.issue == nil })
+            for (old, new) in zip(project.parts, joined.parts.dropFirst()) {
+              let delta = new.interval!.range.lowerBound - old.interval!.range.lowerBound
+              precondition(abs(delta - assembled.duration) < 0.001 && new.url != old.url)
+            }
+            print("PASS library merge, linked copies and shifted intervals for every Jitsi stream")
             print("PASS Chrome → Native Messaging → Swift → M4A")
             exit(0)
           } catch {

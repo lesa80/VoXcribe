@@ -148,11 +148,6 @@ struct MovieProject {
     var parts: [Part] = []
     var intervals: [MovieTimeline.Interval] { parts.compactMap(\.interval) }
   }
-  private struct Journal: Decodable {
-    let videoClips: [VideoClip]?
-    let participantTracks: [String: String]?
-  }
-
   let media: Media
   let audioFile: RecordingTrash.File
   let journalFile: RecordingTrash.File
@@ -166,7 +161,7 @@ struct MovieProject {
   var backup: Track? { media.tracks.first { $0.label == MeetingLabel.backup } }
   func soundTracks(_ choice: MovieSelection) -> [Track] {
     switch choice.sound {
-    case .backup: return [backup].compactMap { $0 }
+    case .backup: return media.tracks.filter { $0.label == MeetingLabel.backup }
     case .individual: return voices.filter { choice.voices.contains($0.id) }
     case .all:
       if let mix = media.tracks.first(where: { $0.label == MeetingLabel.mix || $0.label == "Микс" }) { return [mix] }
@@ -186,20 +181,40 @@ struct MovieProject {
 
   static func videoClips(_ url: URL) -> [VideoClip] {
     guard url.pathExtension.lowercased() == "m4a" else { return [] }
-    return (try? readJournal(url).journal.videoClips) ?? []
+    return (try? VideoJournal.read(url).journal.videoClips) ?? []
   }
 
-  static func hasVideo(_ url: URL) -> Bool {
-    !videoClips(url).isEmpty
-  }
-
-  private static func readJournal(_ audio: URL) throws -> (journal: Journal, data: Data) {
-    let url = Export.videoJournal(for: audio)
-    guard let file = try? RecordingTrash.File(url), file.size <= 64 * 1024 * 1024,
-      let data = try? Data(contentsOf: url), let journal = try? JSONDecoder().decode(Journal.self, from: data) else {
-      throw Failure("Журнал видео отсутствует или повреждён.")
+  static func videoCount(_ url: URL) async -> Int {
+    if url.pathExtension.lowercased() == "m4a" {
+      let clips = videoClips(url)
+      return Set(clips.enumerated().map { $0.element.laneKey(index: $0.offset) }).count
     }
-    return (journal, data)
+    return (try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).count) ?? 0
+  }
+
+  // Imported movies carry their own timeline. Keep their tracks in place, including
+  // leading gaps, and invalidate saved edits when that single input changes.
+  private static func embeddedMovie(_ url: URL) async throws -> MovieProject {
+    let file = try RecordingTrash.File(url)
+    let media = try await Media(url)
+    let tracks = try await media.asset.loadTracks(withMediaType: .video)
+    guard !tracks.isEmpty else { throw Failure("В этом проекте нет видео.") }
+    var parts = [Part](), lanes = [Lane]()
+    for (id, track) in tracks.enumerated() {
+      try Task.checkCancellation()
+      let (range, size, transform) = try await track.load(.timeRange, .naturalSize, .preferredTransform)
+      let start = max(0, range.start.seconds), end = min(media.duration, range.end.seconds)
+      guard start < end, size.width > 0, size.height > 0 else { throw Failure("Некорректная видеодорожка.") }
+      let interval = MovieTimeline.Interval(id: id, lane: id, range: start..<end)
+      let part = Part(id: id, url: url, interval: interval, asset: media.asset, track: track,
+        size: size, transform: transform, stamp: file, issue: nil, sourceStart: start)
+      let name = tracks.count == 1 ? url.lastPathComponent : "Видео \(id + 1)"
+      lanes.append(Lane(id: id, kind: .screen, name: name, participantTrack: nil, parts: [part]))
+      parts.append(part)
+    }
+    try file.validate()
+    return MovieProject(media: media, audioFile: file, journalFile: file,
+      heading: try recordingHeading(url, journal: Data()), lanes: lanes, parts: parts, card: try await MovieCard.make())
   }
 
   // Title metadata is optional. Older journals still contain usable video timings.
@@ -250,12 +265,13 @@ struct MovieProject {
   }
 
   static func load(_ url: URL) async throws -> MovieProject {
+    if url.pathExtension.lowercased() != "m4a" { return try await embeddedMovie(url) }
     guard let journalFile = try? RecordingTrash.File(Export.videoJournal(for: url)) else {
       throw Failure("Для синхронизации видео нужен исходный журнал видео.")
     }
-    let (journal, data) = try readJournal(url)
+    let (journal, data) = try VideoJournal.read(url)
     try journalFile.validate()
-    guard let clips = journal.videoClips, !clips.isEmpty, clips.count <= 4096 else {
+    guard let clips = journal.videoClips, !clips.isEmpty, clips.count <= VideoJournal.limit else {
       throw Failure("В журнале нет подходящих отметок времени для видео.")
     }
     let audioFile = try RecordingTrash.File(url)
@@ -266,49 +282,37 @@ struct MovieProject {
       try Task.checkCancellation()
       let kind = entry.source
       let participant = entry.laneParticipant(index: i)
-      let key = kind.rawValue + ":" + (participant ?? "")
+      let key = entry.laneKey(index: i)
       let lane = ids[key] ?? lanes.count
+      let label = participant.flatMap { journal.participantTracks?[$0] }
+      let tracks = media.tracks.filter { $0.label == label }
+      let occurrence = entry.voiceOccurrence ?? 0
+      let voice = (tracks.count == 1 || entry.voiceOccurrence != nil) && tracks.indices.contains(occurrence)
+        ? tracks[occurrence].id : nil
       if ids[key] == nil {
         ids[key] = lane
         var name = kind == .cameras ? "Камера" : kind.title
-        if let local = entry.localName { name = local }
-        else if let who = participant {
-          if let label = journal.participantTracks?[who] {
+        if let local = entry.mergedTitle ?? entry.localName { name = local }
+        else if participant != nil {
+          if let label {
             name += " · " + MeetingLabel.display(label)
           } else {
             name += " · \(lane + 1)"
           }
-          if lanes.contains(where: { $0.name == name }) { name += " (\(lane + 1))" }
         }
-        let label = participant.flatMap { journal.participantTracks?[$0] }
-        let tracks = media.tracks.filter { $0.label == label }
-        lanes.append(Lane(id: lane, kind: kind, name: name, participantTrack: tracks.count == 1 ? tracks.first?.id : nil))
+        if lanes.contains(where: { $0.name == name }) { name += " (\(lane + 1))" }
+        lanes.append(Lane(id: lane, kind: kind, name: name, participantTrack: voice))
+      } else if lanes[lane].participantTrack != voice {
+        // The user can join cameras while keeping the voices separate.
+        lanes[lane].participantTrack = nil
       }
-      let suffix = entry.suffix
-      guard suffix.hasSuffix(entry.localName == nil ? ".jitsi.mp4" : ".screen.mp4"), !suffix.contains("/"), !suffix.contains("\0"),
-        (suffix as NSString).lastPathComponent == suffix, suffix.utf8.count < 256 else {
-        throw Failure("В журнале некорректное имя видеофрагмента № \(i + 1).")
-      }
-      let file = Export.videoURL(for: url, suffix: suffix)
+      let file = try entry.file(for: url)
       let part: Part
       do {
-        let stamp = try RecordingTrash.File(file)
-        let asset = AVURLAsset(url: file, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-          throw Failure("В файле нет видео.")
-        }
-        let (range, size, transform) = try await track.load(.timeRange, .naturalSize, .preferredTransform)
-        let start = entry.audioSeconds
-        let end = min(media.duration, start + range.duration.seconds)
-        guard start.isFinite, range.duration.seconds.isFinite, end > max(0, start),
-          size.width > 0, size.height > 0 else { throw Failure("Вне шкалы записи или пустое видео.") }
-        // Metadata alone can survive a truncated or damaged first keyframe.
-        let probe = AVAssetImageGenerator(asset: asset)
-        probe.maximumSize = CGSize(width: 64, height: 64)
-        _ = try await probe.image(at: range.start)
-        let interval = MovieTimeline.Interval(id: i, lane: lane, range: max(0, start)..<end)
-        part = Part(id: i, url: file, interval: interval, asset: asset, track: track, size: size,
-          transform: transform, stamp: stamp, issue: nil, sourceStart: range.start.seconds + max(0, -start))
+        let video = try await entry.open(file, duration: media.duration)
+        let interval = MovieTimeline.Interval(id: i, lane: lane, range: video.range)
+        part = Part(id: i, url: file, interval: interval, asset: video.asset, track: video.track,
+          size: video.size, transform: video.transform, stamp: video.stamp, issue: nil, sourceStart: video.sourceStart)
       } catch {
         part = Part(id: i, url: file, interval: nil, asset: nil, track: nil, size: .zero, transform: .identity,
           stamp: nil, issue: error.localizedDescription, sourceStart: 0)

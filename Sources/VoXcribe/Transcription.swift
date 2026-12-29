@@ -473,18 +473,87 @@ import UniformTypeIdentifiers
     NSApp.activate(ignoringOtherApps: true)
     return p.runModal() == .OK ? p.url : nil
   }
-  func choose() {
-    guard phase != .running && phase != .preparing else { return }
+  @Published var importReview: ImportReview?
+  @Published var exportedVideos = [URL]()
+  @Published private(set) var importing: ImportJob?
+  var canImport: Bool {
+    importReview == nil && importing == nil && phase != .preparing && !locked && !files.merging && !files.deleting
+      && files.pendingTrash == nil && files.editing?.saving != true
+  }
+
+  func choose(in folder: URL, adding: Bool = false) {
+    guard canImport else { return }
     let panel = NSOpenPanel()
-    panel.allowedContentTypes = [.audio, .movie, .video]
+    panel.title = adding ? "Добавить файлы к выбору" : "Импорт аудио и видео"
+    panel.message = "На следующем шаге можно выбрать файлы и дорожки для сохранения."
+    panel.prompt = "Далее"
+    panel.allowedContentTypes = MediaImport.types
+    panel.allowsMultipleSelection = true
     panel.level = .modalPanel
     NSApp.activate(ignoringOtherApps: true)
-    if panel.runModal() == .OK, let url = panel.url { open(url, destination: .overview) }
+    if panel.runModal() == .OK { importFiles(panel.urls, in: folder, adding: adding) }
   }
+
+  func importFiles(_ urls: [URL], in folder: URL, adding: Bool = false) {
+    guard !urls.isEmpty, canImport else { return }
+    importReview = ImportReview(sources: urls, folder: folder, adding: adding)
+  }
+
+  func confirmImport(_ review: ImportReview, plans: [MediaImport.Plan]) {
+    guard importReview?.id == review.id, !plans.isEmpty, plans.allSatisfy({ !$0.tracks.isEmpty }) else { return }
+    importReview = nil
+    guard canImport else { problem = "Завершите текущую операцию и повторите импорт."; return }
+    let work = ImportJob(plans, folder: review.folder)
+    importing = work
+    let selection = files.selection
+    let wasLive = files.showingLive
+    let previous = displayedURL
+    work.task = Task {
+      defer { work.task = nil; importing = nil }
+      var failures = [String]()
+      var first: URL?
+      for (index, plan) in plans.enumerated() {
+        if Task.isCancelled { break }
+        work.index = index
+        work.progress = nil
+        do {
+          let file = try await MediaImport.prepare(plan, in: review.folder) { progress in
+            await MainActor.run { work.progress = progress }
+          }
+          if plan.audio == 0 {
+            exportedVideos.append(file)
+            continue
+          }
+          // A completed copy already belongs to the user even if the rest of the batch is cancelled.
+          files.add(file, select: false)
+          if review.adding && files.multi && !files.merging && !files.confirm && !files.selection.contains(file) {
+            files.selection.append(file)
+          }
+          if first == nil { first = file }
+        } catch {
+          if Task.isCancelled { break }
+          failures.append(plan.source.id.lastPathComponent + " — " + error.localizedDescription)
+        }
+      }
+      // A long conversion must not interrupt another project the user has since opened.
+      if let first, !review.adding, !Task.isCancelled, !locked, phase != .preparing,
+        !files.merging, !files.confirm, !files.exporting, files.showingLive == wasLive,
+        previous == displayedURL, files.selection == selection || (selection.isEmpty && files.selection == [first]) {
+        files.query = ""
+        open(first, destination: .overview)
+      }
+      if !failures.isEmpty {
+        let more = failures.count > 3 ? "\n\nЕщё файлов с ошибками — \(failures.count - 3)." : ""
+        problem = failures.prefix(3).joined(separator: "\n\n") + more
+      }
+    }
+  }
+
   func pendingEdits(for path: URL) -> Bool {
     edits[path] != nil || (resultURL == path && (modified || reply != nil))
   }
   func allowsRemoval(_ urls: [URL]) -> Bool {
+    if let importing, !Set(importing.sources).isDisjoint(with: urls) { return false }
     if let work = languageWork, urls.contains(work.audio) { return false }
     if phase == .preparing || requests.contains(where: { urls.contains($0.url) }) { return false }
     guard let url = media?.url, urls.contains(url) else { return true }

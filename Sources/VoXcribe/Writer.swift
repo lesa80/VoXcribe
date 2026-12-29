@@ -95,6 +95,8 @@ struct Export {
     }
   }
   let destination: Destination
+  // A merge can copy large source files directly to their final names.
+  var videoSources = [String: RecordingTrash.File]()
   static let labels = ["Микрофон", "Система"]
   static func samples(_ floats: [Float], start: Int, fmt: CMAudioFormatDescription) throws
     -> CMSampleBuffer
@@ -169,7 +171,7 @@ struct Export {
     let makeMix =
       meeting
       ? (manifest?.mix ?? meetingMix ?? false) && labels.contains { $0 != MeetingLabel.backup }
-      : handles.count == 2
+      : handles.count >= 2
     return try await encode(
       labels: labels, frames: frames, meeting: meeting, makeMix: makeMix,
       journal: manifest != nil || screen ? journal : nil, progress: progress
@@ -231,7 +233,14 @@ struct Export {
       let title = AVMutableMetadataItem()
       title.identifier = .commonIdentifierTitle
       title.value = name as NSString
-      input.metadata = [title]
+      if makeMix && sinks.isEmpty {
+        let marker = AVMutableMetadataItem()
+        marker.identifier = .commonIdentifierDescription
+        marker.value = Media.mixMarker as NSString
+        input.metadata = [title, marker]
+      } else {
+        input.metadata = [title]
+      }
       guard writer.canAdd(input) else { throw Failure("Не удалось добавить дорожку \(name).") }
       sinks.append(SampleSink(writer, input))
       return input
@@ -282,20 +291,32 @@ struct Export {
     guard check.tracks.count == inputs.count, abs(check.duration - Double(frames) / 48000) < 0.2
     else { throw Failure("Не все дорожки сохранены.") }
     // Publish the audio last. Roll back only files created by this attempt.
-    let videos = journal == nil ? [] : try Self.videoFiles(in: folder)
+    var videos = videoSources
+    if journal != nil {
+      for url in try Self.videoFiles(in: folder) {
+        videos[url.lastPathComponent] = try RecordingTrash.File(url)
+      }
+    }
     func publish(_ audio: URL) throws {
       var created = [URL]()
       do {
-        for video in videos {
-          let target = Self.videoURL(for: audio, suffix: video.lastPathComponent)
-          try fm.copyItem(at: video, to: target)
+        for (suffix, video) in videos {
+          try Task.checkCancellation()
+          try video.validate()
+          let target = Self.videoURL(for: audio, suffix: suffix)
+          try fm.copyItem(at: video.id, to: target)
           created.append(target)
+          try video.validate()
+          guard try RecordingTrash.File(target).size == video.size else {
+            throw Failure("Не удалось проверить копию видео.")
+          }
         }
         if let journal, fm.fileExists(atPath: journal.path) {
           let target = journal.lastPathComponent == Self.screenFile ? Self.screenURL(for: audio) : Self.journalURL(for: audio)
           try fm.copyItem(at: journal, to: target)
           created.append(target)
         }
+        try Task.checkCancellation()
         try fm.moveItem(at: tmp, to: audio)
       } catch {
         for url in created { try? fm.removeItem(at: url) }

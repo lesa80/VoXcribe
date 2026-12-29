@@ -167,7 +167,7 @@ struct Library: View {
         }
       }.frame(height: 38).padding(.horizontal, 16).padding(.bottom, 5)
       if m.multi {
-        SelectionTools(files: m, filtered: filtered).padding(.horizontal, 10).padding(
+        SelectionTools(files: m, job: job, folder: folder, filtered: filtered).padding(.horizontal, 10).padding(
           .bottom, 10)
       }
       if active && !m.multi {
@@ -243,6 +243,10 @@ struct Library: View {
 }
 
 struct MergeOrder: View {
+  @ViewState private var inspected: [URL] = []
+  @ViewState private var matches: [Merge.Match] = []
+  @ViewState private var joining: Set<Merge.Match.ID> = []
+  @ViewState private var issue: String?
   @ObservedObject var files: Recordings
   let job: Transcription
   let folder: RecordingFolder
@@ -257,20 +261,39 @@ struct MergeOrder: View {
 
   private var content: some View {
     let clips = files.chosen
+    let inputs = files.selection
     let ready = clips.count >= 2 && clips.count == files.selection.count
       && clips.allSatisfy { !$0.missing && $0.seconds > 0 }
-    return VStack(alignment: .leading, spacing: 16) {
+    let showMatches = inspected == inputs && issue == nil && !matches.isEmpty
+    return VStack(alignment: .leading, spacing: 12) {
       VStack(alignment: .leading, spacing: 6) {
-        Label("Объединить в M4A", systemImage: "waveform").font(.title2.bold())
-        Text("Записи объединятся сверху вниз. В M4A войдёт только звук.")
-          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      }
+        Label("Объединить проекты", systemImage: "waveform").font(.title2.bold())
+        if showMatches { matchHeader }
+      }.fixedSize(horizontal: false, vertical: true)
+      Divider()
       GeometryReader { space in
         let controls = space.size.width < 580
           ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 8))
           : AnyLayout(HStackLayout(spacing: 12))
-        ScrollView {
-          LazyVStack(spacing: 10) {
+        ScrollView(.vertical) {
+          VStack(alignment: .leading, spacing: 10) {
+            if inspected != inputs {
+              HStack {
+                ProgressView().controlSize(.small)
+                Text("Сравниваем названия и время дорожек…").foregroundStyle(.secondary)
+              }
+            } else if let issue {
+              Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+            } else if showMatches {
+              Text("Отметьте группы для объединения. Время дорожек в каждой группе не пересекается. Номера соответствуют порядку записей.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+              ForEach(matches) { match in matchRow(match) }
+              Text("Порядок записей").font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+            }
+            Text("Записи идут сверху вниз. Звуковые дорожки сохранятся в M4A, видеофрагменты — рядом с ним на общей шкале времени.")
+              .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ForEach(Array(clips.enumerated()), id: \.element.id) { i, clip in
               HStack(spacing: 12) {
                 Text(String(i + 1)).font(.callout.bold()).monospacedDigit()
@@ -296,21 +319,90 @@ struct MergeOrder: View {
             }
           }.padding(.trailing, 12)
         }
-      }
+      }.frame(minHeight: 0, maxHeight: .infinity)
+      Divider()
       Toggle("После объединения предложить удалить исходные наборы", isOn: $files.cleanupAfterMerge)
         .toggleStyle(.checkbox)
+        .fixedSize(horizontal: false, vertical: true)
         .help("После сохранения M4A можно проверить записи и связанные файлы перед переносом в Корзину.")
       HStack {
-        Text("Итого  " + (ready ? RecordingDuration.format(files.total) : "—")).font(.headline).monospacedDigit()
-        Spacer()
+        let duration = ready ? RecordingDuration.format(files.total) : "—"
+        ViewThatFits(in: .horizontal) {
+          Text("Итого  " + duration).fixedSize()
+          Text(duration).help("Общая длительность")
+        }.font(.headline).monospacedDigit()
+        Spacer(minLength: 0)
         Button("Отмена") { files.confirm = false }.actionStyle().keyboardShortcut(.cancelAction)
+          .fixedSize()
         Button("Объединить") {
           files.confirm = false
-          files.combine(in: folder.url, job: job)
-        }.actionStyle(.blue).keyboardShortcut(.defaultAction).disabled(!ready)
+          files.combine(in: folder.url, job: job, joining: joining)
+        }.actionStyle(.blue).keyboardShortcut(.defaultAction)
+          .fixedSize()
+          .disabled(!ready || inspected != inputs || issue != nil)
       }.controlSize(.large)
-    }.padding(22)
-      .workspaceDialog(minimumWidth: 500, preferredHeight: max(350, 200 + CGFloat(clips.count) * 100))
+    }.padding(20)
+      // macOS may keep the initial sheet frame after asynchronous track inspection.
+      // Let only the scrollable list grow as matches arrive.
+      .workspaceDialog(minimumWidth: 500)
+      .task(id: inputs) {
+        do {
+          let result = try await Merge.inspect(inputs)
+          try Task.checkCancellation()
+          matches = result
+          joining.formIntersection(result.map(\.id))
+          issue = nil
+        } catch {
+          guard !Task.isCancelled else { return }
+          issue = "Не удалось проверить дорожки. " + error.localizedDescription
+        }
+        inspected = inputs
+      }
+  }
+
+  private var matchHeader: some View {
+    HStack {
+      Text("Одноимённые дорожки").font(.headline)
+      Spacer(minLength: 4)
+      if matches.count > 1 {
+        Button(joining.count == matches.count ? "Снять выбор" : "Выбрать все") {
+          joining = joining.count == matches.count ? [] : Set(matches.map(\.id))
+        }.actionStyle().fixedSize()
+      }
+    }
+  }
+
+  private func matchRow(_ match: Merge.Match) -> some View {
+    let selected = joining.contains(match.id)
+    let variants = match.tracks.map { MeetingLabel.display($0.name) }.reduce(into: [String]()) {
+      if !$0.contains($1) { $0.append($1) }
+    }
+    let ranges = match.tracks.map { track in
+      let times = track.ranges.map { span in
+        let a = Double(span.lowerBound) / 48000, b = Double(span.upperBound) / 48000
+        return "\(RecordingDuration.format(a, allowZero: true))–\(RecordingDuration.format(b, allowZero: true))"
+      }
+      return "№\(track.lane.project + 1)  " + times.joined(separator: ", ")
+    }.joined(separator: "    ·    ")
+    return Toggle(isOn: Binding(get: { selected }, set: { value in
+      if value { joining.insert(match.id) } else { joining.remove(match.id) }
+    })) {
+      VStack(alignment: .leading, spacing: 4) {
+        HStack {
+          Label(match.title, systemImage: match.isVideo ? "video" : "waveform").font(.headline)
+          Spacer()
+          Text(selected ? "\(match.tracks.count) → 1" : "Раздельно").foregroundStyle(.secondary)
+        }
+        if variants.count > 1 || variants.first != match.title {
+          Text(verbatim: variants.joined(separator: "  ·  ")).font(.callout)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        Text(verbatim: ranges).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+          .lineLimit(2).help(ranges)
+      }.frame(maxWidth: .infinity, alignment: .leading)
+    }.toggleStyle(.checkbox).padding(12)
+      .background(selected ? Color.accentColor.opacity(0.13) : Color.secondary.opacity(0.08),
+        in: RoundedRectangle(cornerRadius: 12))
   }
 }
 
@@ -325,8 +417,8 @@ private struct RecordingDuration: View {
     }.fixedSize()
   }
 
-  static func format(_ seconds: Double) -> String {
-    guard seconds.isFinite, seconds > 0 else { return "—" }
+  static func format(_ seconds: Double, allowZero: Bool = false) -> String {
+    guard seconds.isFinite, seconds > 0 || (allowZero && seconds == 0) else { return "—" }
     let hundredths = Int((seconds * 100).rounded())
     return clockText(Double(hundredths / 100)) + String(format: ",%02d", hundredths % 100)
   }
@@ -385,10 +477,13 @@ private struct LibraryButton: View {
 
 private struct SelectionTools: View {
   @ObservedObject var files: Recordings
+  @ObservedObject var job: Transcription
+  let folder: RecordingFolder
   let filtered: [Clip]
   var body: some View {
     HStack(spacing: 10) {
-      LibraryButton("Добавить файлы к выбору", "plus") { files.pick() }
+      LibraryButton("Добавить файлы к выбору", "plus") { job.choose(in: folder.url, adding: true) }
+        .disabled(!job.canImport)
       LibraryButton("Выбрать все", "checkmark.circle.fill") { files.selection = filtered.map(\.id) }
         .disabled(filtered.isEmpty)
       LibraryButton("Снять выбор", "circle.dashed") { files.selection = [] }
@@ -436,7 +531,7 @@ struct TrashDialog: View {
           } icon: {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
           }.help(merged.id.path)
-          Text("В M4A сохранён только звук. Проверьте список перед удалением видео и расшифровок.")
+          Text("Новый проект сохранён. Расшифровки и документы остались в исходных проектах.")
             .foregroundStyle(.secondary)
         } else {
           Text("В Корзину попадут исходные файлы, включая импортированные.")

@@ -93,7 +93,8 @@ enum EditingTest {
     let b = dir.appendingPathComponent("Другой текст.txt")
     let journal = Export.journalURL(for: source)
     let keep = Export.journalURL(for: copy)
-    for file in [note, a, b, journal, keep] { try Data("тест".utf8).write(to: file) }
+    for file in [note, a, b] { try Data("тест".utf8).write(to: file) }
+    for file in [journal, keep] { try Data("{}".utf8).write(to: file) }
     let plan = try RecordingTrash(
       [source, copy],
       history: [source.path: [a.path, b.path, journal.path], copy.path: [note.path, keep.path], "/other": [note.path]])

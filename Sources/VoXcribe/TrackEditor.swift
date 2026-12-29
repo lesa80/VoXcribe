@@ -86,7 +86,7 @@ struct TrackEditor: View {
           Text("Включить в копию и обе части")
           ForEach(audio.channels) { ch in
             Toggle(
-              MeetingLabel.display(ch.title),
+              audio.media.label(for: ch.track),
               isOn: Binding(
                 get: { !editor.omitted.contains(ch.id) },
                 set: { on in
@@ -238,7 +238,7 @@ private struct TrackLane: View {
     VStack(spacing: 6) {
       HStack {
         Label(
-          MeetingLabel.display(channel.title),
+          editor.audio?.media.label(for: channel.track) ?? MeetingLabel.display(channel.title),
           systemImage: channel.title == "Микрофон"
             ? "mic.fill" : (channel.title == "Система" ? "speaker.wave.2.fill" : "waveform")
         )

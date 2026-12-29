@@ -16,17 +16,13 @@ struct ProjectMaterial: Identifiable {
 
 extension ProjectSummary {
   func materials(format: String, documents: [URL]) -> [ProjectMaterial] {
-    var sources = Set<String>()
-    for (index, clip) in videos.enumerated() {
-      sources.insert(clip.source.rawValue + ":" + (clip.laneParticipant(index: index) ?? ""))
-    }
     return [
       .init(id: .chat, detail: versions.isEmpty && normalized.isEmpty ? "Создать текст" : "Реплики и версии"),
       .init(id: .transcript, detail: versions.isEmpty ? "Распознать" : "Версий · \(versions.count)"),
       .init(id: .normalized, detail: !drafts.isEmpty ? "На проверке · \(drafts.count)" :
         normalized.isEmpty ? "Создать версию" : "Версий · \(normalized.count)"),
       .init(id: .audio, detail: "\(format) · дорожек \(tracks.count)"),
-      .init(id: .video, detail: sources.isEmpty ? "Нет источников" : "Источников · \(sources.count)"),
+      .init(id: .video, detail: videoCount == 0 ? "Нет источников" : "Источников · \(videoCount)"),
       .init(id: .documents, detail: documents.isEmpty ? "Создать документ" : "Документов · \(documents.count)")
     ]
   }
