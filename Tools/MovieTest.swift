@@ -707,7 +707,9 @@ enum MovieTest {
       preconditionFailure("Native movie should not trigger FFmpeg")
     }
     let directProject = try await MovieProject.load(direct)
-    precondition(direct == movie && directProject.parts.count == 1)
+    precondition(direct != movie && directProject.parts.count == 1)
+    let duplicate = try RecordingTrash.File(direct)
+    precondition(!originalPlan.source.sameFile(as:duplicate) && fm.contentsEqual(atPath:movie.path,andPath:direct.path))
     _ = try await MovieComposition.build(directProject, directProject.initial)
     guard let bin = MediaImport.tools else {
       print("SKIP optional FFmpeg conversion (not installed)")
@@ -763,8 +765,7 @@ enum MovieTest {
     let silent = try await AVURLAsset(url: onlyVideo).loadTracks(withMediaType: .audio)
     precondition(silent.isEmpty && onlyVideo.pathExtension == "mp4")
     var native = try await MediaImport.inspect(converted)
-    precondition(native.native && !native.needsFolder)
-    native.copyOriginal = true
+    precondition(native.native && native.original)
     let copy = try await MediaImport.prepare(native, in: dir) { _ in preconditionFailure("Copy was converted") }
     precondition(copy != converted && fm.contentsEqual(atPath: converted.path, andPath: copy.path))
     native.selected.remove(native.streams.last!.id)
@@ -776,7 +777,7 @@ enum MovieTest {
       _ = try await MediaImport.prepare(selection, in: dir) { _ in }
       preconditionFailure("Empty selection was accepted")
     } catch is Failure {}
-    print("PASS import preview, selection, audio-only, video-only, copy, direct import, cancellation and collision")
+    print("PASS import preview, selection, audio-only, video-only, independent copy, cancellation and collision")
   }
 
   private static func verifyTrackChoices(_ dir: URL, video: URL) async throws {
@@ -898,6 +899,56 @@ enum MovieTest {
     let result = try await Merge.saveProject(inputs, in: dir, joining: Set(matches.map(\.id)))
     precondition(result.videos.count == 4 && Set(result.videos).count == 4)
     let history = [result.audio.path: ([Export.videoJournal(for: result.audio)] + result.videos).map(\.path)]
+    do {
+      let out = dir.appendingPathComponent("Projects",isDirectory:true)
+      try fm.createDirectory(at:out,withIntermediateDirectories:true)
+      let media = try await Media(result.audio)
+      let doc = dir.appendingPathComponent("past.artifact.md")
+      try Data("Old".utf8).write(to:doc)
+      let original = dir.appendingPathComponent("one.artifact.part.txt")
+      let processed = dir.appendingPathComponent("two.txt")
+      var text = TranscriptArchive(engine:"test",duration:media.duration,segments:[],original:"abc")
+      try text.save("abc",to:original)
+      text.parentFile = original.path
+      text.aligned = [Chunk(time: 0, end: 0.2, track: 0, label: "A", text: "xyz")]
+      text.alignedText = "xyz"
+      text.versionName = "Нормализованная"
+      try text.save("xyz",to:processed)
+      let sidecar = TranscriptArchive.sidecar(processed)
+      var legacy = try JSONSerialization.jsonObject(with:Data(contentsOf:sidecar)) as! [String:Any]
+      legacy["normalization"] = Data("old".utf8).base64EncodedString()
+      try JSONSerialization.data(withJSONObject:legacy).write(to:sidecar)
+      let decoded = TranscriptArchive.read(processed,text:"xyz",duration:media.duration)
+      let rewritten = try JSONSerialization.jsonObject(with:JSONEncoder().encode(decoded)) as! [String:Any]
+      precondition(rewritten["normalization"] == nil && decoded.aligned?.first?.end == 0.2)
+      let item = try ProjectMigration(file:result.audio,date:Date(),
+        links:[Export.videoJournal(for:result.audio)] + result.videos + [original,processed,doc],
+        personal:[:],pin:processed.path,defaults:.standard)
+      var new = try await item.run(in:out,archive:true)
+      let again = try await item.run(in:out,archive:true)
+      precondition(again.info.id == new.info.id && new.info.versions.count == 2)
+      let pinned = new.version(new.info.pinned)!
+      let saved = TranscriptArchive.read(pinned,text:"xyz",duration:media.duration)
+      let migrated = try JSONSerialization.jsonObject(with:Data(contentsOf:TranscriptArchive.sidecar(pinned))) as! [String:Any]
+      precondition(migrated["normalization"] == nil && saved.alignedText == "xyz")
+      precondition(saved.parentFile == new.info.versions.first!.id.uuidString)
+      precondition(saved.revisedText() == "xyz" && saved.versionName == "Ранее обработанная")
+      let copied = try await MovieProject.load(new.audio)
+      precondition(copied.parts.count == 4 && copied.media.sourceTracks.count == 6)
+      precondition(copied.parts.allSatisfy { $0.url.path.hasPrefix(new.root.path + "/Media/") })
+      new.info.title = "Тест / 2"
+      try new.write()
+      let renamed = try new.destination()
+      try fm.moveItem(at:new.root,to:renamed)
+      var reopened = try ProjectFolder.open(renamed)
+      precondition(reopened.info.id == again.info.id && reopened.info.title == new.info.title)
+      precondition(fm.fileExists(atPath:reopened.audio.path) && fm.fileExists(atPath:result.audio.path))
+      reopened.info.versions[0].file = "Transcripts/../one.txt"
+      do { try reopened.write(); preconditionFailure("Accepted traversal") } catch is Failure {}
+      try Data("changed".utf8).write(to:original)
+      do { _ = try await item.run(in:out,archive:false); preconditionFailure("Ignored modified input") } catch is Failure {}
+      print("PASS project migration, 4 videos, 6 audio tracks, legacy versions, pin, repeated migration, rename and input validation")
+    }
     let plan = try RecordingTrash([plain, joined], history: history, merged: RecordingTrash.File(result.audio))
     let projectFiles = try RecordingTrash([result.audio], history: history)
     precondition(projectFiles.artifacts.count == 5)

@@ -5,24 +5,21 @@ extension SpeechModel {
     switch self {
     case .giga: return "Распознаёт русскую речь и проверяет слова при автозаписи."
     case .vad: return "Находит голос для автозаписи. Требуется GigaAM-v4."
-    case .turbo: return "Быстрая расшифровка с автоматическим определением языка."
-    case .large: return "Полная многоязычная модель для задач, где важнее точность."
+    case .tiny: return "Локальное потоковое распознавание. Русский, английский и украинский, один язык на запись."
     }
   }
   fileprivate var symbol: String {
     switch self {
     case .giga: return "waveform"
     case .vad: return "waveform.badge.mic"
-    case .turbo: return "bolt.fill"
-    case .large: return "globe"
+    case .tiny: return "captions.bubble"
     }
   }
   fileprivate var tint: Color {
     switch self {
     case .giga: return .blue
     case .vad: return .purple
-    case .turbo: return .orange
-    case .large: return .teal
+    case .tiny: return .indigo
     }
   }
 }

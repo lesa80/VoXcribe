@@ -23,11 +23,11 @@ errors = []
 required = {
     "CONTRIBUTING.md", "SECURITY.md", "PRIVACY.md", "CHANGELOG.md", "Tools/package-dmg.sh",
     ".githooks/pre-commit", ".githooks/pre-push",
-    "LICENSE", "Tools/check-privacy.py", "Package.swift", "Package.resolved", "Info.plist", "Tools/models.json",
+    "LICENSE", "Tools/check-privacy.py", "Package.swift", "Tools/build-tinyasr.sh", "Info.plist", "Tools/models.json",
     "Tools/package.sh", "Tools/release.sh", "Browser/VoXcribeBridge.swift",
-    "Browser/Chrome/manifest.json", "Browser/Chrome/offscreen.html", "Browser/Chrome/offscreen.js",
+    "Browser/Chrome/manifest.json", "Browser/Chrome/telemost.js", "Browser/Chrome/offscreen.html", "Browser/Chrome/offscreen.js",
     "Tools/Silero-LICENSE", "Tools/FluidAudio-LICENSE",
-    "Tools/Whisper-LICENSE", "Branding/VoXcribe.icns", "README.md", "build.sh",
+    "Sources/VoXcribe/TinyASR.swift", "Branding/VoXcribe.icns", "README.md", "build.sh",
 }
 for path in sorted(required - files):
     errors.append(f"Missing build input: {path}")
@@ -50,7 +50,7 @@ for name in sorted(files):
     if name.endswith(".md"):
         for md, html in re.findall(r'\]\(([^)]+)\)|\bsrc="([^"]+)"', read(name).decode()):
             link(name, md or html)
-    if name.endswith(".json") or name == "Package.resolved":
+    if name.endswith(".json"):
         json.loads(read(name))
 
 manifest = "Browser/Chrome/manifest.json"

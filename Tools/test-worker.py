@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as scratch:
         for _ in range(2):
             out.writeframes(bytes(32000*7))
             out.writeframes(raw)
-    for model, directory in [('giga','GigaAM'),('whisper','WhisperTurbo'),('whisper-large-v3','WhisperLargeV3')]:
+    for model, directory in [('tinyasr','TinyASR'),('giga','GigaAM')]:
         if not (models/directory).is_dir(): continue
         with subprocess.Popen([str(binary),'--asr-server'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as p:
             try:

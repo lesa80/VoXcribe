@@ -10,7 +10,7 @@ struct ExportTranscriptSheet: View {
   @ViewState private var options = TranscriptExport.lastExport()
   @ViewState private var issue: String?
   private var labels: [String] {
-    media.tracks.map { $0.label.hasPrefix(MeetingLabel.prefix) ? "Дорожка \($0.id+1)" : media.label(for: $0) }
+    media.tracks.map { MeetingLabel.isParticipant($0.label) ? "Дорожка \($0.id+1)" : media.label(for: $0) }
   }
 
   var body: some View {
@@ -48,6 +48,10 @@ struct ExportTranscriptSheet: View {
         let panel = NSSavePanel()
         let ext = options.format.ext
         panel.nameFieldStringValue = path.deletingPathExtension().lastPathComponent + " — Экспорт." + ext
+        if let folder = ProjectFolder.find(media.url) {
+          panel.directoryURL = try folder.directory("Exports")
+          panel.nameFieldStringValue = folder.info.title.replacingOccurrences(of: "/", with: "-") + "." + ext
+        }
         if let type = UTType(filenameExtension: ext) { panel.allowedContentTypes = [type] }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         guard !versions.contains(where: { $0.standardizedFileURL == url.standardizedFileURL }) else {

@@ -9,7 +9,7 @@ struct ProjectPlayer: View {
 
   private static func waveform(_ url: URL) async throws -> [CGFloat] {
     let media = try await Media(url)
-    let track = media.tracks.first { $0.label == MeetingLabel.mix || $0.label == "Микс" } ?? media.tracks[0]
+    let track = media.tracks.first { MeetingLabel.isMix($0.label) } ?? media.tracks[0]
     return try await waveform(media, track)
   }
 

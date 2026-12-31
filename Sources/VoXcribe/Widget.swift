@@ -205,7 +205,7 @@ struct RecordingActions: View {
     if state.pendingAutoStop != nil { return "Запись остановлена" }
     if state.phase == .paused { return state.waiting ? "Ожидание на паузе" : "На паузе" }
     if state.meetingContext && state.conference.connected {
-      return state.meetingRecording ? "Запись Jitsi" : "В комнате Jitsi"
+      return state.meetingRecording ? "Запись встречи" : "Во встрече"
     }
     if state.phase == .recording && state.automatic && !state.waiting && state.silence < 2 {
       return "Запись по речи"
@@ -346,7 +346,7 @@ private struct MeetingOffer: View {
   let room: String
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Label(state.conference.roomTitle.isEmpty ? "Вы вошли в Jitsi Meet" : "Jitsi · " + state.conference.roomTitle,
+      Label("Вы вошли во встречу · " + state.conference.recordingTitle,
         systemImage: "person.2.fill")
         .font(.headline).lineLimit(1).help(state.conference.recordingTitle)
       Text(state.phase == .paused ? "Обычная запись на паузе." : "Обычная запись продолжается.")
@@ -354,7 +354,7 @@ private struct MeetingOffer: View {
       Button {
         state.resolveMeetingOffer(room: room, switchToMeeting: true)
       } label: {
-        Text("Сохранить и перейти к Jitsi").frame(maxWidth: .infinity)
+        Text("Сохранить и перейти к встрече").frame(maxWidth: .infinity)
       }.actionStyle(.accentColor)
       Button {
         state.resolveMeetingOffer(room: room, switchToMeeting: false)
@@ -527,7 +527,7 @@ struct RecorderControls: View {
             Button("Восстановить незавершённую запись") { state.recover() }.actionStyle()
           }
           SourcePanel(state: state, filter: state.appFilter, meeting: state.conference, compact: true, wave: wave)
-          if state.conference.options.available {
+          if state.conference.anyAvailable {
             MeetingControls(meeting: state.conference, state: state, compact: true)
           }
         }.padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 12)
@@ -559,10 +559,10 @@ struct Widget: View {
     GeometryReader { g in
       let layout = WorkspaceLayout(size: g.size, compact: state.hideLibrary, preferred: sidebarWidth)
       let editor = job.inEditor
-      if state.showingSettings, let edits = state.settingsEdits {
+      if state.showingSettings {
         SettingsView(
           meeting: state.conference, folder: state.recordingFolder, filter: state.appFilter,
-          transcription: job, session: state, edits: edits,
+          transcription: job, session: state,
           recordingStatus: (state.capturing || state.busy)
             ? state.status + " · " + clockText(state.elapsed) : nil
         ) { state.closeSettings() }
@@ -667,11 +667,14 @@ struct Widget: View {
       }
       return true
     }
+    .sheet(item: $files.renaming) { clip in
+      ProjectRenameSheet(clip:clip,files:files,job:job)
+    }
+    .sheet(isPresented:$files.migrationSheet,onDismiss:{ files.migrationTarget = nil }) {
+      MigrationSheet(files:files,job:job,folder:state.recordingFolder.url)
+    }
     .sheet(item: $job.importReview) { review in
       ImportReviewSheet(review: review, job: job)
-    }
-    .sheet(item: $job.launch) { launch in
-      LanguageSheet(job: job, launch: launch)
     }
     // The library may disappear when a completed merge opens the editor.
     .sheet(item: $files.pendingTrash) { plan in
@@ -711,9 +714,9 @@ private struct CaptureDeck: View {
   let height: CGFloat
   let stacked: Bool
   private var controls: some View {
-    let meeting = state.conference.options.available
+    let meeting = state.conference.anyAvailable
     let offer = state.meetingOffer
-    let regularHeight: CGFloat = meeting ? 710 : 570
+    let regularHeight: CGFloat = meeting ? (state.conference.telemostAvailable && state.conference.options.available ? 825 : 710) : 570
     let small = stacked || height < regularHeight
     let compactRows = small || (offer != nil && height < 790)
     let tight = !stacked && height < 545

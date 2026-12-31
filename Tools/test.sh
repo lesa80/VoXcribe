@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 w=$(mktemp -d)
 trap 'rm -rf "$w"' EXIT
 echo "$w"
-swiftc Sources/VoXcribe/{SettingsMigration,Media,MediaImport,Transcript,TranscriptDocument,TranscriptExport,LanguageAPI,LanguageLibrary,LanguagePlan,LanguageRun,LanguageDraft,ModelPaths,Recorder,RecordingFolder,Waveform,Writer,GigaAM,Silero,SpeechGate,AutoRecording,AppFilter,Merge,RecordingTrash,VideoSource,ScreenMovie,ScreenEncoder,MovieProject,MovieComposition,MovieCaptions,MovieHeading,MovieOverlay,MovieExport,TrackEditing,WorkspaceLayout}.swift Tools/AudioTest.swift Tools/LanguageTest.swift Tools/TranscriptTest.swift Tools/EditingTest.swift Tools/MeetingTest.swift Tools/MovieTest.swift -o "$w/audio-test"
+swiftc Sources/VoXcribe/{ProjectMigration,ProjectFolder,SettingsMigration,Media,MediaImport,Transcript,TranscriptDocument,TranscriptExport,ModelPaths,Recorder,RecordingFolder,Waveform,Writer,GigaAM,Silero,SpeechGate,AutoRecording,AppFilter,Merge,RecordingTrash,VideoSource,ScreenMovie,ScreenEncoder,MovieProject,MovieComposition,MovieCaptions,MovieHeading,MovieOverlay,MovieExport,TrackEditing,WorkspaceLayout}.swift Tools/AudioTest.swift Tools/TranscriptTest.swift Tools/EditingTest.swift Tools/MeetingTest.swift Tools/MovieTest.swift -o "$w/audio-test"
 "$w/audio-test" "$w" --configure
 "$w/audio-test" "$w"
 if [[ "${1:-}" == --synthetic ]]; then
@@ -17,7 +17,7 @@ say -v "$voice" -r 155 -o "$w/test.aiff" 'Сегодня мы проверяем
 bin="${VOXCRIBE_DIST:-$PWD/dist}/VoXcribe.app/Contents/MacOS/VoXcribe"
 root="$HOME/Library/Application Support/VoXcribe/Models"
 models=()
-for pair in giga:GigaAM whisper:WhisperTurbo whisper-large-v3:WhisperLargeV3; do
+for pair in tinyasr:TinyASR giga:GigaAM; do
   if [[ -d "$root/${pair#*:}" ]]; then
     models+=("${pair%%:*}")
   else

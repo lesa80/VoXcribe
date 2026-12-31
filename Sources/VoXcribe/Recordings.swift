@@ -8,7 +8,10 @@ func durationText(_ d: Double) -> String {
 }
 struct Clip: Identifiable {
   let id: URL
-  var name: String { id.deletingPathExtension().lastPathComponent }
+  var projectID: UUID?
+  var projectTitle: String?
+  var originalName: String?
+  var name: String { projectTitle ?? id.deletingPathExtension().lastPathComponent }
   var ext: String { id.pathExtension.uppercased() }
   var date: Date
   var fileSize: Int?
@@ -19,6 +22,7 @@ struct Clip: Identifiable {
   var time: String { date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)) }
   // A recording's file is created at export, sometimes hours after recording began.
   var mergeTime: String {
+    if projectID != nil { return "Начало " + Self.displayTime.string(from: date) }
     let stamp = String(name.prefix(19))
     if name.dropFirst(19).first == " ", let start = Self.filenameTime.date(from: stamp),
       Self.filenameTime.string(from: start) == stamp {
@@ -37,8 +41,7 @@ struct Clip: Identifiable {
   }
   var day: String {
     if Calendar.current.isDateInToday(date) { return "Сегодня" }
-    if Calendar.current.isDateInYesterday(date) { return "Вчера" }
-    return date.formatted(.dateTime.day().month(.wide).year())
+    return date.formatted(.dateTime.day().month(.abbreviated).year().locale(Locale(identifier: "ru_RU")))
   }
   var glyph: String {
     missing
@@ -65,66 +68,66 @@ struct Clip: Identifiable {
     case .other: return false
     case .microphone:
       guard let track, let number = media.fileNumber else { return false }
+      if let project = projects[media.url] { return project.info.personal.contains(track) }
       return personalMicrophones[media.url.standardizedFileURL.path]?[String(track)] == number
     }
   }
 
   func setPersonalMicrophone(_ personal: Bool, track: Int, in media: Media) {
     guard media.chatRole(for: track) == .microphone, let number = media.fileNumber else { return }
+    if projects[media.url] != nil {
+      updateProject(media.url) { if personal { $0.personal.insert(track) } else { $0.personal.remove(track) } }
+      return
+    }
     let path = media.url.standardizedFileURL.path
     var choices = personalMicrophones[path] ?? [:]
     choices[String(track)] = personal ? number : nil
     personalMicrophones[path] = choices.isEmpty ? nil : choices
   }
+  private(set) var projects = [URL: ProjectFolder]()
   private var index: RecordingIndex?
   private var metadata = [URL: RecordingIndex.Metadata]()
   private var pending = ArraySlice<URL>()
   private var loading = 0
-  private var sectionsCache: (Date, [Clip], RecordingSections)?
+  private var sectionsCache: RecordingSections?
   @Published private(set) var clips = [Clip]() { didSet { sectionsCache = nil } }
-  var listing: (Date, [Clip], RecordingSections) {
-    if let cache = sectionsCache, Calendar.current.isDateInToday(cache.0) { return cache }
-    let list = query.isEmpty ? clips : clips.filter { $0.name.localizedCaseInsensitiveContains(query) }
-    let result = (Date(), list, RecordingSections(list))
+  var listing: RecordingSections {
+    if let cache = sectionsCache, Calendar.current.isDateInToday(cache.created) { return cache }
+    let list = query.isEmpty ? clips : clips.filter { $0.name.localizedCaseInsensitiveContains(query) || $0.originalName?.localizedCaseInsensitiveContains(query) == true }
+    let result = RecordingSections(list)
     sectionsCache = result
     return result
   }
+  func refreshCalendar() {
+    sectionsCache = nil
+    objectWillChange.send()
+  }
+  private var newestID: URL? { clips.max { $0.date < $1.date }?.id }
   // Only saved files belong to selection, persistence and bulk actions.
   @Published var showingLive = false
   @Published var projectFocus = false
   @Published var projectLane: Int?
   @Published var originalPath: URL?
-  @Published var normalizedPath: URL?
-  private var lastText = [URL: ProjectSection]()
-  var lastTranscript: ProjectSection? { selection.first.flatMap { lastText[$0] } }
-  @Published var projectSection: ProjectSection? {
-    didSet {
-      if let file = selection.first, let section = projectSection, section == .transcript || section == .normalized {
-        lastText[file] = section
-      }
+  @Published var projectSection: ProjectSection?
+  private var browsing: [URL: (ProjectSection?, URL?, Int?)] = [:]
+  func rememberVersion(_ path: URL) {
+    originalPath = path
+    if let file = selection.first, let project = projects[file], let id = project.versionID(path), project.info.current != id {
+      updateProject(file) { $0.current = id }
     }
+    if projectSection == nil { projectSection = .chat }
   }
-  private var browsing: [URL: (ProjectSection?, URL?, URL?, Int?, URL?)] = [:]
-  func rememberVersion(_ path: URL, normalized: Bool) {
-    if normalized { normalizedPath = path } else { originalPath = path }
-    if projectSection == nil || projectSection == .chat || projectSection == .normalized || projectSection == .transcript {
-      projectSection = normalized ? .normalized : .transcript
-    }
-  }
-  @Published var projectDocument: URL?
   @Published var selection = [URL]() {
     didSet {
       if showingLive && !selection.isEmpty { showingLive = false }
       if selection.first != oldValue.first {
         if let old = oldValue.first {
-          browsing[old] = (projectSection, originalPath, normalizedPath, projectLane, projectDocument)
+          browsing[old] = (projectSection, originalPath, projectLane)
         }
         let saved = selection.first.flatMap { browsing[$0] }
         projectSection = saved?.0
-        originalPath = saved?.1
-        normalizedPath = saved?.2
-        projectLane = saved?.3
-        projectDocument = saved?.4
+        originalPath = saved?.1 ?? selection.first.flatMap { projects[$0] }.flatMap { $0.version($0.info.current) }
+        projectLane = saved?.2
         projectFocus = false
         stopPlayback()
       }
@@ -175,16 +178,21 @@ struct Clip: Identifiable {
     hideAudio()
     let position = playhead.position(file)
     stopPlayback()
-    let pinned = (defaults.dictionary(forKey:"movieTranscriptVersions") as? [String:String])?[file.path]
+    let activeText = projects[file].flatMap { $0.version($0.info.current) } ?? transcript(file)
+    let pinned = projects[file].flatMap { $0.version($0.info.pinned) } ?? (defaults.dictionary(forKey:"movieTranscriptVersions") as? [String:String])?[file.path]
       .map { URL(fileURLWithPath:$0) }
-    let editor = MovieEditor(url: file, restoring: movieChoices[file], transcript: pinned ?? transcript(file),
+    let editor = MovieEditor(url: file, restoring: movieChoices[file], transcript: pinned ?? activeText,
       defaults: defaults)
     editor.playback.initialPosition = position
     editor.versions = versions(file)
-    editor.chatVersion = transcript(file)
+    editor.chatVersion = activeText
     editor.pinnedText = pinned
     editor.pin = { [weak self] path in
       guard let self else { return }
+      if let project = projects[file] {
+        updateProject(file) { $0.pinned = project.versionID(path) }
+        return
+      }
       var map = defaults.dictionary(forKey:"movieTranscriptVersions") as? [String:String] ?? [:]
       map[file.path] = path?.path
       defaults.set(map,forKey:"movieTranscriptVersions")
@@ -236,6 +244,11 @@ struct Clip: Identifiable {
     editing = session
   }
 
+  private var pendingRenameTask: Task<Void,Never>?
+  @Published var migrating = false
+  @Published var migrationSheet = false
+  @Published var migrationTarget: URL?
+  @Published var renaming: Clip?
   @Published var pendingTrash: RecordingTrash?
   @Published private(set) var deleting = false
   private var texts: [String: [String]]
@@ -254,27 +267,61 @@ struct Clip: Identifiable {
     texts =
       defaults.dictionary(forKey: "transcriptHistory") as? [String: [String]]
       ?? legacy.mapValues { [$0] }
-    let paths = defaults.stringArray(forKey: "recordings") ?? []
+    var paths = defaults.stringArray(forKey: "projectsFallback") ?? defaults.stringArray(forKey: "recordings") ?? []
     let appID = Bundle.main.bundleIdentifier ?? "test"
     if defaults === UserDefaults.standard {
-      index = RecordingIndex(URL.applicationSupportDirectory.appending(path: "VoXcribe/\(appID).sqlite"))
+      let parent = URL.applicationSupportDirectory.appending(path: "VoXcribe")
+      let old = parent.appendingPathComponent(appID + ".sqlite")
+      let dbURL = parent.appendingPathComponent(appID + "-projects.sqlite")
+      if !defaults.bool(forKey:"projectIndexReady"), defaults.object(forKey:"projectsFallback") == nil, defaults.bool(forKey: "catalogMigrated"),
+         FileManager.default.fileExists(atPath: old.path), let rows = RecordingIndex(old, readOnly:true)?.load() {
+        paths = rows.map(\.0).reversed()
+        if defaults.object(forKey:"projectCatalogSnapshot") == nil {
+          var snapshot: [String:Any] = ["recordings":paths]
+          for name in ["transcriptHistory","transcripts","personalMicrophones","movieTranscriptVersions","movieRecordingTitles"] {
+            snapshot[name] = defaults.object(forKey:name)
+          }
+          let backup = parent.appendingPathComponent(appID + "-before-0.22.plist")
+          if !FileManager.default.fileExists(atPath:backup.path),
+             let bytes = try? PropertyListSerialization.data(fromPropertyList:snapshot,format:.binary,options:0) {
+            try? bytes.write(to:backup,options:.withoutOverwriting)
+          }
+          if FileManager.default.fileExists(atPath:backup.path) { defaults.set(true,forKey:"projectCatalogSnapshot") }
+        }
+      }
+      index = RecordingIndex(dbURL)
     }
-    if !defaults.bool(forKey: "catalogMigrated"), let db = index {
-      if db.change(add: paths, replace: true) { defaults.set(true, forKey: "catalogMigrated") }
+    if !defaults.bool(forKey: "projectIndexReady"), let db = index {
+      if db.change(add: paths, replace: true) { defaults.set(true, forKey: "projectIndexReady") }
       else { index = nil }
     }
     let indexed = index?.load()
     if indexed == nil { index = nil }
     let rows = indexed ?? paths.reversed().map { ($0, nil as RecordingIndex.Metadata?) }
+    let locations = index?.locations() ?? [:]
     var unique = Set<URL>()
     clips = rows.compactMap { path, info in
-      let file = URL(fileURLWithPath: path)
+      let previous = URL(fileURLWithPath: path)
+      let place = locations[path]
+      let project = place.map { $0.locate(previous) } ?? ProjectFolder.find(previous)
+      let file = project?.audio ?? previous
       guard unique.insert(file).inserted else { return nil }
+      if let project {
+        projects[file] = project
+        metadata[file] = info
+        texts[file.path] = project.files.map(\.path)
+        if previous != file || place == nil {
+          _ = index?.change(add:[file.path], remove:previous == file ? [] : [path], project:project)
+        }
+        return Self.clip(project, metadata: info)
+      }
+      if let place { return Clip(id: file, projectID: place.id, date: info?.date ?? Date(), missing: true) }
       metadata[file] = info
       return Clip(id: file, date: info?.date ?? Date(), fileSize: info?.size, seconds: info?.seconds ?? 0,
-        source: info?.source ?? "Файл", done: texts[path]?.contains { $0.lowercased().hasSuffix(".txt") && !$0.hasSuffix(".artifact.txt") } == true)
+        source: info?.source ?? "Файл", done: texts[path]?.contains { RecordingAttachment($0) == .text } == true)
     }
-    selection = Array(clips.prefix(1).map(\.id))
+    selection = newestID.map { [$0] } ?? []
+    if let file = selection.first, let project = projects[file] { originalPath = project.version(project.info.current) }
     pending = clips.map(\.id)[...]
     pump()
   }
@@ -286,6 +333,7 @@ struct Clip: Identifiable {
     while loading < 3, !pending.isEmpty {
       let file = pending.removeFirst()
       loading += 1
+      if projects[file] == nil, clips.contains(where: { $0.id == file && $0.projectID != nil }) { loading -= 1; continue }
       let cached = metadata[file]
       Task {
         defer { loading -= 1; pump() }
@@ -297,7 +345,7 @@ struct Clip: Identifiable {
           if cached?.modified == info.modified && cached?.size == info.size && !clip.missing && clip.done == done { return }
           metadata[file] = info
           index?.update(file.path, info)
-          clip.date = info.date
+          clip.date = projects[file]?.info.startedAt ?? info.date
           clip.fileSize = info.size
           clip.seconds = info.seconds
           clip.source = info.source
@@ -314,65 +362,50 @@ struct Clip: Identifiable {
     if let cached, cached.size == size && cached.modified == modified { return cached }
     guard let media = try? await Media(file) else { return nil }
     let known = media.tracks.filter { Export.labels.contains($0.label) }
-    let source = media.isMeeting ? "Jitsi Meet · дорожек: \(media.tracks.count)"
+    let provider = media.tracks.contains { $0.label.hasPrefix(MeetingLabel.telemost) } ? "Яндекс Телемост" : "Jitsi Meet"
+    let source = media.isMeeting ? "\(provider) · дорожек: \(media.tracks.count)"
       : known.count == 2 ? "Оба источника" : (known.first?.label ?? "Файл")
     return .init(size: size, modified: modified, date: values.creationDate ?? modified,
       seconds: media.duration, source: source)
   }
+  private func textPaths(_ file: URL) -> [String] {
+    if let project = projects[file] {
+      return project.info.versions.map { project.root.appendingPathComponent($0.file).path }
+    }
+    return (texts[file.path] ?? []).filter { RecordingAttachment($0) == .text }
+  }
   func versions(_ file: URL) -> [URL] {
-    (texts[file.path] ?? []).filter {
-      $0.lowercased().hasSuffix(".txt") && !$0.hasSuffix(".artifact.txt") && FileManager.default.fileExists(atPath:$0)
-    }.map { URL(fileURLWithPath:$0) }
-  }
-  func documents(_ file: URL) -> [URL] {
-    (texts[file.path] ?? []).filter { $0.hasSuffix(".artifact.json") && FileManager.default.fileExists(atPath:$0) }
-      .reversed().map { URL(fileURLWithPath:$0) }
-  }
-  func noteDocument(_ urls: [URL], for file: URL) {
-    objectWillChange.send()
-    texts[file.path,default:[]] += urls.map(\.path)
-    defaults.set(texts,forKey:"transcriptHistory")
+    textPaths(file).filter { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) }
   }
   func transcript(_ file: URL) -> URL? {
-    guard let path = texts[file.path]?.last(where: {
-      $0.lowercased().hasSuffix(".txt") && !$0.hasSuffix(".artifact.txt") && FileManager.default.fileExists(atPath: $0)
-    })
-    else {
-      return nil
-    }
-    return URL(fileURLWithPath: path)
+    textPaths(file).last { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) }
   }
   func hasArtifact(_ url: URL, for file: URL) -> Bool {
     texts[file.path]?.contains(url.path) == true
   }
-  func noteMeeting(for file: URL, videos: [URL] = [], ready: URL? = nil) {
-    let artifacts = [Export.videoJournal(for: file)] + [ready].compactMap { $0 } + videos.map {
-      Export.videoURL(for: file, suffix: $0.lastPathComponent)
-    }
-    noteArtifacts(artifacts, for: file)
-  }
-  private func noteArtifacts(_ artifacts: [URL], for file: URL) {
-    for url in artifacts where !texts[file.path, default: []].contains(url.path) {
-      texts[file.path, default: []].append(url.path)
-    }
-    defaults.set(texts, forKey: "transcriptHistory")
-  }
   func noteText(_ path: URL, for file: URL, paired: Bool = false) {
+    if var project = projects[file] {
+      do {
+        try project.register(path, paired: paired)
+        try store(project)
+      } catch { problem = error.localizedDescription }
+      return
+    }
     let sidecar = TranscriptArchive.sidecar(path).path
     texts[file.path]?.removeAll { $0 == path.path || (paired && $0 == sidecar) }
     if paired { texts[file.path, default: []].append(sidecar) }
     texts[file.path, default: []].append(path.path)
-    defaults.set(texts, forKey: "transcriptHistory")
+    saveLegacyLinks()
     if let index = clips.firstIndex(where: { $0.id == file }) { clips[index].done = true }
   }
-  private func persist(add: [String] = [], remove: [String] = []) {
-    if index?.change(add: add, remove: remove) == true { return }
+  private func persist(add: [String] = [], remove: [String] = [], project: ProjectFolder? = nil) {
+    if index?.change(add: add, remove: remove, project: project) == true { return }
     if index != nil {
       index = nil
-      defaults.set(false, forKey: "catalogMigrated")
+      defaults.set(false, forKey: "projectIndexReady")
       problem = "Индекс недоступен. Список временно сохранён в настройках."
     }
-    defaults.set(clips.reversed().map { $0.id.path }, forKey: "recordings")
+    defaults.set(clips.reversed().map { $0.id.path }, forKey: "projectsFallback")
   }
   func add(_ file: URL, select: Bool = true) {
     if !clips.contains(where: { $0.id == file }) {
@@ -410,7 +443,7 @@ struct Clip: Identifiable {
       selection = []
     } else {
       let restore = beforeSelection.flatMap { id in clips.first(where: { $0.id == id }) }
-      selection = [selection.first ?? restore?.id ?? clips.first?.id].compactMap { $0 }
+      selection = [selection.first ?? restore?.id ?? newestID].compactMap { $0 }
     }
   }
   func requestTrash(_ urls: [URL], job: Transcription, merged: RecordingTrash.File? = nil) {
@@ -421,6 +454,21 @@ struct Clip: Identifiable {
     }
     guard !movieJob.uses(urls) else {
       problem = "Дождитесь завершения сборки видео или отмените её."
+      return
+    }
+    guard !migrating else { return }
+    if urls.contains(where:{ url in projects[url] != nil || ProjectFolder.root(for:url) != nil || clips.first(where:{ $0.id == url })?.projectID != nil }) {
+      let managed = urls.compactMap { projects[$0] }
+      guard managed.count == urls.count else {
+        problem = "Выберите отдельно папки проектов и записи старого формата. Если папка недоступна, откройте её заново."
+        return
+      }
+      do {
+        for project in managed {
+          if try !deleteFolder(project,job:job) { break }
+        }
+        if !multi && selection.isEmpty { selection = newestID.map { [$0] } ?? [] }
+      } catch { problem = error.localizedDescription }
       return
     }
     do { pendingTrash = try RecordingTrash(urls, history: texts, merged: merged) } catch {
@@ -461,9 +509,9 @@ struct Clip: Identifiable {
     var pins = defaults.dictionary(forKey:"movieTranscriptVersions") as? [String:String] ?? [:]
     for url in result.removed { texts.removeValue(forKey: url.path); pins[url.path] = nil }
     defaults.set(pins,forKey:"movieTranscriptVersions")
-    defaults.set(texts, forKey: "transcriptHistory")
+    saveLegacyLinks()
     forget(result.removed)
-    if !multi && !showingLive && selection.isEmpty { selection = Array(clips.prefix(1).map(\.id)) }
+    if !multi && !showingLive && selection.isEmpty { selection = newestID.map { [$0] } ?? [] }
     if !result.errors.isEmpty {
       problem = "Не удалось переместить в Корзину\n" + result.errors.joined(separator: "\n")
     }
@@ -477,8 +525,8 @@ struct Clip: Identifiable {
   func forget(_ urls: [URL]) {
     if let editor = movieEditor, urls.contains(editor.url) { closeMovie() }
     for url in urls { movieChoices[url] = nil }
+    for url in urls where projects[url] != nil { projects[url] = nil; texts[url.path] = nil }
     MovieTitleOverride.remove(urls, from: defaults)
-    for url in urls { LanguageRecordingOptions.remove(url, from: defaults) }
     let removedPaths = Set(urls.map { $0.standardizedFileURL.path })
     if personalMicrophones.keys.contains(where: removedPaths.contains) {
       personalMicrophones = personalMicrophones.filter { !removedPaths.contains($0.key) }
@@ -602,10 +650,18 @@ struct Clip: Identifiable {
     }
     seek(url, to: seconds, play: play)
   }
+  var canOfferCleanup: Bool {
+    selection.allSatisfy { file in
+      projects[file] == nil && ProjectFolder.root(for:file) == nil
+        && !(texts[file.path] ?? []).contains { RecordingAttachment($0)?.isMedia != true }
+        && clips.first(where:{ $0.id == file })?.projectID == nil
+    }
+  }
+
   func combine(in directory: URL, job: Transcription, joining: Set<Merge.Match.ID> = []) {
     let inputs = selection
     guard !merging, !deleting, !exporting, inputs.count > 1 else { return }
-    let cleanup = cleanupAfterMerge
+    let cleanup = cleanupAfterMerge && canOfferCleanup
     processing = ProcessingTime()
     merging = true
     Task {
@@ -617,11 +673,11 @@ struct Clip: Identifiable {
             ($0.hasSuffix(".screen.mp4") || $0.hasSuffix(".jitsi.mp4")) && $0 != ScreenMovie.movieURL(file).path
           }
         }
-        let project = try await Merge.saveProject(inputs, in: directory, expectedVideos: Set(expected), joining: joining)
+        let stage = try ProjectStage(in: directory)
+        let merged = try await Merge.saveProject(inputs, in: stage.media, expectedVideos: Set(expected), joining: joining)
+        let project = try stage.publish(try await stage.describe(merged.audio))
         result = project.audio
-        if !project.videos.isEmpty {
-          noteArtifacts([Export.videoJournal(for: result)] + project.videos, for: result)
-        }
+        register(project, select: false)
       } catch {
         processing = nil
         merging = false
@@ -629,7 +685,8 @@ struct Clip: Identifiable {
         return
       }
       multi = false
-      add(result)
+      selection = [result]
+      query = ""
       processing = nil
       merging = false
       guard cleanup else { return }
@@ -654,24 +711,21 @@ extension Recordings {
       guard versions(file).contains(path), !deleting, pendingTrash == nil,
             !job.pendingEdits(for: path), job.allowsRemoval([file]), !movieJob.uses([file] + targets)
       else { throw Failure("Сохраните изменения и дождитесь окончания обработки проекта.") }
-      if (defaults.dictionary(forKey: "movieTranscriptVersions") as? [String:String])?.values.contains(path.path) == true {
+      if projects[file]?.version(projects[file]?.info.pinned) == path ||
+          (defaults.dictionary(forKey: "movieTranscriptVersions") as? [String:String])?.values.contains(path.path) == true {
         throw Failure("Версия выбрана для субтитров. Сначала смените версию в монтаже видео.")
-      }
-      if try LanguageDraft.list(file).contains(where: { $0.origin.source == path.path }) {
-        throw Failure("Эта версия нужна черновику. Сначала завершите проверку нормализации.")
       }
       guard !texts.contains(where: { owner, paths in owner != file.path && targets.contains { paths.contains($0.path) } })
       else { throw Failure("Версия используется в другом проекте.") }
     }
     try validate()
     let stamps = try targets.map { try RecordingTrash.File($0) }
-    let related = documents(file).filter { (try? LanguageOrigin.read($0))?.source == path.path }
     let derived = info.versionDetails.filter { $0.value.base == path.path }
     let alert = NSAlert()
     alert.messageText = "Переместить версию в Корзину?"
     var detail = targets.map(\.lastPathComponent).joined(separator: "\n")
-    if !related.isEmpty || !derived.isEmpty {
-      detail += "\n\nСохранятся документы (\(related.count)) и связанные версии (\(derived.count)). Для повтора может потребоваться другой источник."
+    if !derived.isEmpty {
+      detail += "\n\nСвязанные версии останутся в проекте (\(derived.count))."
     }
     if transcript(file) == path { detail += "\nДля новых операций будет выбрана другая доступная версия, если она есть." }
     alert.informativeText = detail
@@ -690,11 +744,297 @@ extension Recordings {
       }
     }
     if job.resultURL == path { job.reset() }
+    if var project = projects[file] {
+      let id = project.versionID(path)
+      project.info.versions.removeAll { $0.id == id }
+      if project.info.current == id { project.info.current = nil }
+      try store(project)
+    }
     texts[file.path]?.removeAll { item in targets.contains { $0.path == item } }
-    defaults.set(texts, forKey: "transcriptHistory")
+    saveLegacyLinks()
     if originalPath == path { originalPath = nil }
-    if normalizedPath == path { normalizedPath = nil }
     if let index = clips.firstIndex(where: { $0.id == file }) { clips[index].done = transcript(file) != nil }
+    return true
+  }
+}
+
+extension Recordings {
+  private static func clip(_ project: ProjectFolder, metadata: RecordingIndex.Metadata? = nil) -> Clip {
+    let info = project.info
+    return Clip(id: project.audio, projectID: info.id, projectTitle: info.title, originalName: info.sourceName,
+      date: info.startedAt, fileSize: metadata?.size, seconds: info.duration,
+      source: metadata?.source ?? "Файл", done: !info.versions.isEmpty)
+  }
+
+  func register(_ project: ProjectFolder, replacing old: URL? = nil, select: Bool = true) {
+    let file = project.audio
+    let before = selection
+    if let old, old != file, clips.contains(where:{ $0.id == old }) {
+      clips.removeAll { $0.id == file }
+    }
+    if let old, old != file {
+      if let data = browsing[old] { browsing[file] = (data.0,project.version(project.info.current),data.2) }
+      if selection.first == old { browsing[file] = (projectSection,project.version(project.info.current),projectLane) }
+      stopIfLoaded([old])
+      projects[old] = nil
+      pending.removeAll { $0 == old }
+      metadata[old] = nil
+      movieChoices[old] = nil
+      browsing[old] = nil
+    }
+    projects[file] = project
+    texts[file.path] = project.files.map(\.path)
+    if let i = clips.firstIndex(where: { $0.id == file || $0.id == old }) {
+      clips[i] = Self.clip(project)
+    } else { clips.insert(Self.clip(project), at: 0) }
+    persist(add: [file.path], remove: old.flatMap { $0 == file ? nil : [$0.path] } ?? [], project: project)
+    if let old {
+      selection = before.map { $0 == old ? file : $0 }
+      if before.first == old { originalPath = project.version(project.info.current) }
+      if old != file { browsing[old] = nil }
+    } else if !multi && (select || (selection.isEmpty && !showingLive)) {
+      selection = [file]
+      if select { query = "" }
+    }
+    pending.insert(file, at: pending.startIndex)
+    pump()
+  }
+
+  func updateProject(_ file: URL, _ change: (inout ProjectManifest) -> Void) {
+    guard var project = projects[file] else { return }
+    change(&project.info)
+    do { try store(project) } catch { problem = error.localizedDescription }
+  }
+  private func store(_ project: ProjectFolder) throws {
+    guard try ProjectFolder.open(project.root).info.id == project.info.id else {
+      throw Failure("Папка проекта изменилась. Откройте её заново.")
+    }
+    try project.write()
+    projects[project.audio] = project
+    texts[project.audio.path] = project.files.map(\.path)
+  }
+
+  private func saveLegacyLinks() {
+    let local = Set(projects.keys.map(\.path))
+    defaults.set(texts.filter { !local.contains($0.key) }, forKey: "transcriptHistory")
+  }
+  func saveVersion(_ url: URL, for file: URL, archive: TranscriptArchive) throws {
+    guard var project = projects[file] else { noteText(url, for: file, paired: true); return }
+    try project.register(url, paired: true, archive: archive, parent: archive.parentFile.flatMap(UUID.init(uuidString:)))
+    try store(project)
+    if let index = clips.firstIndex(where: { $0.id == file }) { clips[index].done = true }
+  }
+  func textLocation(for file: URL) throws -> URL {
+    if let project = projects[file] {
+      return try project.directory("Transcripts").appendingPathComponent(UUID().uuidString + ".txt")
+    }
+    return Transcription.textPath(for: file)
+  }
+}
+
+
+extension Recordings {
+  var legacy: [Clip] { clips.filter { $0.projectID == nil } }
+  func inspectLegacy(_ row: Clip) throws -> ProjectMigration {
+    let file = row.id
+    let pin = (defaults.dictionary(forKey:"movieTranscriptVersions") as? [String:String])?[file.path]
+    return try ProjectMigration(file:file, date:row.date,
+      links:(texts[file.path] ?? []).map { URL(fileURLWithPath:$0) },
+      personal:personalMicrophones[file.standardizedFileURL.path] ?? [:], pin:pin, defaults:defaults)
+  }
+  func readyToMove(_ file: URL, job: Transcription, allowMulti: Bool = false) -> Bool {
+    job.allowsRemoval([file]) && !movieJob.uses([file]) && !hasAudioEdits(file)
+      && !versions(file).contains(where:job.pendingEdits) && !(job.media?.url == file && job.hasUnsavedEdits)
+      && !exporting && !merging && !deleting && (allowMulti || !multi) && job.importing == nil
+      && movieEditor?.url != file && editing?.clip.id != file
+  }
+
+  func finishMigration(_ project: ProjectFolder, source: URL, job: Transcription) {
+    var map = defaults.dictionary(forKey:"migratedProjects") as? [String:String] ?? [:]
+    map[project.info.id.uuidString] = source.path
+    defaults.set(map, forKey:"migratedProjects")
+    if job.media?.url == source { job.reset() }
+    register(project, replacing:source)
+  }
+
+  func restoreLegacy(_ job: Transcription) {
+    let map = defaults.dictionary(forKey:"migratedProjects") as? [String:String] ?? [:]
+    let pairs = projects.compactMap { file, project -> (URL,URL)? in
+      guard let path = map[project.info.id.uuidString], FileManager.default.fileExists(atPath:path) else { return nil }
+      return (file,URL(fileURLWithPath:path))
+    }
+    guard !pairs.isEmpty else { problem = "Доступных исходников для возврата нет."; return }
+    guard pairs.allSatisfy({ readyToMove($0.0, job:job) }) else { problem = "Сохраните правки и дождитесь завершения задач."; return }
+    let alert = NSAlert()
+    alert.messageText = "Вернуть исходные записи в список?"
+    alert.informativeText = "Проектов — \(pairs.count). Новые папки с правками останутся на диске. Их можно открыть снова через меню «Файл»."
+    alert.addButton(withTitle:"Отмена")
+    alert.addButton(withTitle:"Вернуть")
+    guard alert.runModal() == .alertSecondButtonReturn else { return }
+    for (file, old) in pairs {
+      if job.media?.url == file { job.reset() }
+      add(old, select:false)
+      forget([file])
+    }
+    selection = newestID.map { [$0] } ?? []
+  }
+
+  func openProject(_ directory: URL, job: Transcription, select: Bool = true) throws {
+    var project = try ProjectFolder.open(directory)
+    if let old = clips.first(where: { $0.projectID == project.info.id }) {
+      if old.id.standardizedFileURL == project.audio.standardizedFileURL && !old.missing {
+        if select { selection = [old.id]; query = "" }
+        return
+      }
+      if FileManager.default.fileExists(atPath: old.id.path), old.id.standardizedFileURL != project.audio.standardizedFileURL {
+        let alert = NSAlert()
+        alert.messageText = "Такая копия проекта уже открыта"
+        alert.informativeText = "Присвоить папке «\(directory.lastPathComponent)» новый идентификатор? Изменится только эта копия."
+        alert.addButton(withTitle:"Пропустить")
+        alert.addButton(withTitle:"Открыть как копию")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        project.info.id = UUID()
+        project.info.migratedFrom = nil
+        try project.write()
+      } else {
+        guard readyToMove(old.id,job:job) else { throw Failure("Проект занят.") }
+        if job.media?.url == old.id { job.reset() }
+        register(project,replacing:old.id)
+        if select { selection = [project.audio] }
+        return
+      }
+    }
+    register(project,select:select)
+  }
+  func chooseProject(_ job: Transcription, scan: Bool = false) {
+    guard !multi, !merging, !deleting, !job.inEditor else { problem = "Сначала вернитесь к проекту."; return }
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.prompt = scan ? "Найти проекты" : "Открыть"
+    panel.message = scan ? "Проверим вложенные папки первого уровня." : "Выберите папку с project.json."
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    do {
+      if !scan { try openProject(url, job:job); return }
+      let folders = try FileManager.default.contentsOfDirectory(at:url,includingPropertiesForKeys:nil,
+        options:.skipsHiddenFiles).filter { FileManager.default.fileExists(atPath:$0.appendingPathComponent("project.json").path) }
+      guard !folders.isEmpty else { throw Failure("В этой папке нет проектов VoXcribe.") }
+      var issues = [String]()
+      for folder in folders {
+        do { try openProject(folder,job:job,select:false) }
+        catch { issues.append(folder.lastPathComponent + " — " + error.localizedDescription) }
+      }
+      if !issues.isEmpty { problem = issues.joined(separator:"\n") }
+    } catch { problem = error.localizedDescription }
+  }
+
+  func resumeRenames(_ job: Transcription) {
+    guard pendingRenameTask == nil, projects.values.contains(where:{ $0.info.renamePending == true }) else { return }
+    pendingRenameTask = Task { [weak self,weak job] in
+      defer { self?.pendingRenameTask = nil }
+      while !Task.isCancelled {
+        try? await Task.sleep(nanoseconds:1_000_000_000)
+        guard let self, let job else { return }
+        let pending = projects.values.filter { $0.info.renamePending == true }
+        if pending.isEmpty { return }
+        for project in pending where !migrating && readyToMove(project.audio,job:job) && job.displayedURL != project.audio {
+          do { try moveProject(project,job:job) }
+          catch { problem = error.localizedDescription; return }
+        }
+      }
+    }
+  }
+
+  func rename(_ file: URL, to title: String, job: Transcription) throws {
+    guard var project = projects[file] else { throw Failure("Откройте папку проекта.") }
+    project.info.title = try ProjectFolder.clean(title)
+    project.info.renamePending = true
+    try store(project)
+    if let i = clips.firstIndex(where:{ $0.id == file }) { clips[i].projectTitle = project.info.title }
+    query = ""
+    if readyToMove(file,job:job) && job.displayedURL != file { try moveProject(project,job:job) }
+    else { resumeRenames(job) }
+  }
+
+  private func moveProject(_ pending: ProjectFolder,job:Transcription) throws {
+    var project = pending
+    let file = project.audio
+    guard try ProjectFolder.open(project.root).info.id == project.info.id else {
+      throw Failure("Папка изменилась. Откройте проект заново.")
+    }
+    let destination = try project.destination()
+    if destination.path != project.root.path {
+      if job.media?.url == file { job.reset() }
+      stopIfLoaded([file])
+      do { try FileManager.default.moveItem(at:project.root,to:destination) }
+      catch {
+        throw Failure("Название сохранено. Папка осталась по адресу \(project.root.path). Повторите переименование после проверки доступа.")
+      }
+      project = ProjectFolder(root:destination,info:project.info)
+    }
+    register(project,replacing:file)
+    project.info.renamePending = nil
+    try store(project)
+  }
+
+  func deleteFolder(_ project: ProjectFolder, job: Transcription) throws -> Bool {
+    let file = project.audio
+    guard readyToMove(file,job:job,allowMulti:true) else { throw Failure("Проект занят. Завершите обработку и сохраните правки.") }
+    let fm = FileManager.default
+    let root = project.root
+    let resolved = root.resolvingSymlinksInPath().standardizedFileURL.path
+    guard resolved != "/", !fm.homeDirectoryForCurrentUser.path.hasPrefix(resolved + "/"),
+          fm.homeDirectoryForCurrentUser.path != resolved,
+          !clips.contains(where:{ $0.id != file && $0.id.resolvingSymlinksInPath().path.hasPrefix(resolved + "/") })
+    else { throw Failure("В папке есть другие проекты или пользовательские данные.") }
+    for (owner, paths) in texts where owner != file.path {
+      if paths.contains(where:{ $0.hasPrefix(root.path + "/") }) {
+        throw Failure("Файлы в папке используются в другой записи.")
+      }
+    }
+    let known = Set(([file, project.manifest] + project.files).map(\.path) + [root.appendingPathComponent("Edit/video.json").path])
+    func inventory() throws -> [String: Int] {
+      guard try ProjectFolder.open(root).info.id == project.info.id else { throw Failure("Папка проекта изменилась.") }
+      var items = [String:Int]()
+      func visit(_ folder: URL) throws {
+        for path in try fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:[.fileSizeKey,.isDirectoryKey,.isSymbolicLinkKey]) {
+          let flags = try path.resourceValues(forKeys:[.fileSizeKey,.isDirectoryKey,.isSymbolicLinkKey])
+          if flags.isDirectory == true && flags.isSymbolicLink != true {
+            if fm.fileExists(atPath:path.appendingPathComponent("project.json").path) { throw Failure("Внутри есть другой проект.") }
+            try visit(path)
+          } else { items[path.path] = flags.fileSize ?? 0 }
+        }
+      }
+      try visit(root)
+      return items
+    }
+    let all = try inventory()
+    let extra = all.keys.filter { !known.contains($0) && ($0 as NSString).lastPathComponent != ".DS_Store" }
+    let alert = NSAlert()
+    alert.messageText = "Переместить проект «\(project.info.title)» в Корзину?"
+    alert.informativeText = "\(root.path)\nФайлов — \(all.count) · \(bytesText(Int64(all.values.reduce(0,+))))\nБудет перемещена вся папка проекта."
+    alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
+    alert.addButton(withTitle: "В Корзину").hasDestructiveAction = true
+    if !extra.isEmpty {
+      alert.informativeText += "\nВ папке есть дополнительные файлы, включая возможные экспорты."
+      let scroll = NSScrollView(frame:NSRect(x:0,y:0,width:400,height:125))
+      let view = NSTextView(frame:scroll.bounds)
+      view.string = extra.sorted().map { String($0.dropFirst(root.path.count+1)) }.joined(separator:"\n")
+      view.isEditable = false
+      view.isVerticallyResizable = true
+      scroll.documentView = view
+      scroll.hasVerticalScroller = true
+      alert.accessoryView = scroll
+      alert.showsSuppressionButton = true
+      alert.suppressionButton?.title = "Удалить и эти файлы"
+    }
+    guard alert.runModal() == .alertSecondButtonReturn else { return false }
+    guard extra.isEmpty || alert.suppressionButton?.state == .on else { throw Failure("Проект оставлен на месте. Подтвердите удаление дополнительных файлов.") }
+    guard try inventory() == all, readyToMove(file,job:job,allowMulti:true) else { throw Failure("Проект изменился. Повторите выбор.") }
+    stopIfLoaded([file])
+    try fm.trashItem(at:root,resultingItemURL:nil)
+    if job.media?.url == file { job.reset() }
+    forget([file])
     return true
   }
 }

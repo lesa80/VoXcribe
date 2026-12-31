@@ -23,8 +23,9 @@ cp Info.plist "$bundle/Info.plist"
 plutil -replace CFBundleIdentifier -string "app.voxcribe.test.$(basename "$d")" "$bundle/Info.plist"
 plutil -replace CFBundleExecutable -string "Fixture" "$bundle/Info.plist"
 cp Sources/VoXcribe/*.swift "$d/src/"
+mv "$d/src/TinyASR.swift" "$d/TinyASR.txt"
 mv "$d/src/Entry.swift" "$d/Entry.txt"
-sed '/^import WhisperKit/d; /^func worker(/,$d' Sources/VoXcribe/Worker.swift > "$d/src/Worker.swift"
+sed '/^func worker(/,$d' Sources/VoXcribe/Worker.swift > "$d/src/Worker.swift"
 cp Browser/VoXcribeBridge.swift "$d/host.swift"
 
 sed -i '' "s|URL.applicationSupportDirectory|URL(fileURLWithPath:\"$d\")|g;s|VoXcribe/Connect|Connect|g;s|Google/Chrome/NativeMessagingHosts|NativeMessagingHosts|g" "$d/src/ConnectInstaller.swift" "$d/host.swift" "$d/src/Recorder.swift" "$d/src/Recordings.swift"
@@ -55,26 +56,17 @@ codesign --force --sign - "$demo"
 ditto -c -k --keepParent "$demo" "$d/update.zip"
 plutil -replace CFBundleShortVersionString -string 0.19.0 "$demo/Contents/Info.plist"
 codesign --force --sign - "$demo"
-# Build the fixture with the real document renderer. SwiftPM resolves its C modules
-# on both Xcode and standalone Command Line Tools, whose object layouts differ.
-if [[ ! -d .build/checkouts/swift-cmark ]]; then swift package resolve; fi
-cp -R Vendor/MarkdownUI "$d/MarkdownUI"
+# Exercise the application sources with isolated test storage.
 cp Tools/ConnectIntegration.swift "$d/src/"
 cat > "$d/Package.swift" <<'SWIFT'
 // swift-tools-version: 5.10
 import PackageDescription
 let package = Package(
   name: "ConnectFixture", platforms: [.macOS("14.2")],
-  dependencies: [.package(path: "swift-cmark")],
   targets: [
-    .target(name: "MarkdownUI", dependencies: [
-      .product(name: "cmark-gfm", package: "swift-cmark"),
-      .product(name: "cmark-gfm-extensions", package: "swift-cmark")
-    ], path: "MarkdownUI", exclude: ["LICENSE", "README.md"]),
-    .executableTarget(name: "Fixture", dependencies: ["MarkdownUI"], path: "src")
+    .executableTarget(name: "Fixture", path: "src")
   ])
 SWIFT
-ln -s "$PWD/.build/checkouts/swift-cmark" "$d/swift-cmark"
 swift build --package-path "$d" --product Fixture
 cp "$(swift build --package-path "$d" --show-bin-path)/Fixture" "$bundle/MacOS/Fixture"
 "$bundle/MacOS/Fixture" "$d" &

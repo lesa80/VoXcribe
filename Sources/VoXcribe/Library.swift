@@ -1,13 +1,31 @@
 import AppKit
 import SwiftUI
 
+struct ProjectFileActions: View {
+  let clip: Clip
+  @ObservedObject var files: Recordings
+
+  var body: some View {
+    if let project = files.projects[clip.id] {
+      Button("Переименовать…") { files.renaming = clip }
+      Button("Показать папку в Finder") { NSWorkspace.shared.open(project.root) }
+    } else {
+      Button("Перенести в папку проекта…") { files.migrationTarget = clip.id; files.migrationSheet = true }
+        .disabled(clip.missing)
+    }
+    Button("Показать файл в Finder") { NSWorkspace.shared.activateFileViewerSelecting([clip.id]) }
+  }
+}
+
 struct FileRow: View {
   @ObservedObject var m: Recordings
   @ObservedObject var job: Transcription
   let clip: Clip
   var openProject: (() -> Void)?
+  @FocusState private var rowFocused: Bool
   var over: Bool { m.hover == clip.id }
   var selected: Bool { !m.showingLive && m.selection.contains(clip.id) }
+  private var supportsRename: Bool { !m.multi && m.projects[clip.id] != nil }
   var playing: Bool { m.playing == clip.id }
   var body: some View {
     HStack(spacing: 8) {
@@ -54,7 +72,7 @@ struct FileRow: View {
       if !m.multi {
         Menu {
           Button("Редактировать дорожки…") { job.showAudio(clip) }
-          Button("Показать в Finder") { NSWorkspace.shared.activateFileViewerSelecting([clip.id]) }
+          ProjectFileActions(clip:clip,files:m)
           Button("Выбрать для объединения") {
             if !m.multi { m.chooseMany() }
             m.select(clip)
@@ -64,8 +82,7 @@ struct FileRow: View {
             m.multi = false
             m.selection = [clip.id]
             if clip.done {
-              job.activeReview = nil
-              m.projectSection = m.lastTranscript
+              m.projectSection = .chat
               openProject?()
             } else { job.open(clip.id) }
           }
@@ -91,9 +108,20 @@ struct FileRow: View {
         in: RoundedRectangle(cornerRadius: 13)
       )
       .accessibilityAddTraits(selected ? .isSelected : [])
+      // The rounded selection background already indicates the target of Return.
+      .focusable(supportsRename).focusEffectDisabled().focused($rowFocused)
+      .onChange(of: selected) { _, isSelected in
+        if !isSelected && rowFocused { rowFocused = false }
+      }
+      .onKeyPress(.return) {
+        guard selected, supportsRename else { return .ignored }
+        m.renaming = clip
+        return .handled
+      }
       .help(clip.id.path).onTapGesture {
         if job.applyReply() {
           m.select(clip)
+          rowFocused = supportsRename
           if !m.multi { openProject?() }
         }
       }.onHover {
@@ -138,7 +166,8 @@ struct Library: View {
     AppFooter().padding(.horizontal, 18).padding(.bottom, 16)
   }
   var body: some View {
-    let (_, filtered, sections) = m.listing
+    let sections = m.listing
+    let filtered = sections.ordered
     VStack(spacing: 0) {
       HStack(spacing: 10) {
         if m.search {
@@ -237,6 +266,8 @@ struct Library: View {
             .controlSurface()
         }
       }
+      .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in m.refreshCalendar() }
+      .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in m.refreshCalendar() }
       .sheet(isPresented: $m.confirm) { MergeOrder(files: m, job: job, folder: folder) }
 
   }
@@ -321,10 +352,14 @@ struct MergeOrder: View {
         }
       }.frame(minHeight: 0, maxHeight: .infinity)
       Divider()
-      Toggle("После объединения предложить удалить исходные наборы", isOn: $files.cleanupAfterMerge)
-        .toggleStyle(.checkbox)
-        .fixedSize(horizontal: false, vertical: true)
-        .help("После сохранения M4A можно проверить записи и связанные файлы перед переносом в Корзину.")
+      if files.canOfferCleanup {
+        Toggle("После объединения предложить удалить исходные наборы", isOn: $files.cleanupAfterMerge)
+          .toggleStyle(.checkbox)
+          .fixedSize(horizontal: false, vertical: true)
+          .help("Перед удалением можно проверить список файлов.")
+      } else {
+        Text("Исходные проекты останутся на диске.").foregroundStyle(.secondary)
+      }
       HStack {
         let duration = ready ? RecordingDuration.format(files.total) : "—"
         ViewThatFits(in: .horizontal) {
@@ -531,7 +566,7 @@ struct TrashDialog: View {
           } icon: {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
           }.help(merged.id.path)
-          Text("Новый проект сохранён. Расшифровки и документы остались в исходных проектах.")
+          Text("Новый проект сохранён. Проверьте список исходных файлов перед удалением.")
             .foregroundStyle(.secondary)
         } else {
           Text("В Корзину попадут исходные файлы, включая импортированные.")
@@ -591,14 +626,17 @@ struct TrashDialog: View {
   private func artifact(_ file: RecordingTrash.File, source: URL) -> some View {
     let name = file.id.lastPathComponent
     let kind: (String, String)
-    if name.hasSuffix(".jitsi.mp4") { kind = ("video", "Видео Jitsi Meet") }
-    else if name.hasSuffix(".screen.mp4") { kind = ("display", "Запись экрана") }
-    else if name.hasSuffix(".screen.json") { kind = ("clock", "Журнал записи экрана") }
-    else if name.hasSuffix(".artifact.json") { kind = ("info.circle", "Сведения об артефакте") }
-    else if name.hasSuffix(".artifact.md") || name.hasSuffix(".artifact.txt") { kind = ("doc.richtext", "Артефакт") }
-    else if name.hasSuffix(".jitsi.json") { kind = ("person.2", "Журнал встречи") }
-    else if name.hasSuffix(".transcript.json") { kind = ("text.bubble", "Данные расшифровки") }
-    else { kind = ("doc.text", "Текст расшифровки") }
+    switch RecordingAttachment(name) {
+    case .meetingVideo: kind = ("video", "Видео встречи")
+    case .screenVideo: kind = ("display", "Запись экрана")
+    case .screenLog: kind = ("clock", "Журнал записи экрана")
+    case .meetingLog: kind = ("person.2", "Журнал встречи")
+    case .oldMetadata: kind = ("info.circle", "Сведения о прежнем документе")
+    case .oldDocument: kind = ("doc.richtext", "Прежний документ")
+    case .timing: kind = ("text.bubble", "Данные расшифровки")
+    case .text: kind = ("doc.text", "Текст расшифровки")
+    case nil: kind = ("doc", "Связанный файл")
+    }
     return HStack(alignment: .top, spacing: 12) {
       Image(systemName: kind.0).frame(width: 20).foregroundStyle(.secondary)
       VStack(alignment: .leading, spacing: 3) {

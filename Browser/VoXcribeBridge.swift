@@ -29,8 +29,13 @@ func connect() -> CFMessagePort? {
 func exchange(_ data: Data, type: String) -> Data? {
   if let p = remote, !CFMessagePortIsValid(p) { remote = nil }
   if remote == nil { remote = connect() }
-  let auto =
-    type == "room" && FileManager.default.fileExists(atPath: root.appending(path: "launch").path)
+  let auto: Bool
+  if type == "room", let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+    let telemost = message["site"] as? String == "telemost.yandex.ru|telemost.yandex.ru"
+    auto = FileManager.default.fileExists(atPath: root.appending(path: telemost ? "launch-telemost" : "launch").path)
+  } else {
+    auto = false
+  }
   if remote == nil && (type == "show" || (auto && !attemptedLaunch)) {
     attemptedLaunch = true
     let task = Process()

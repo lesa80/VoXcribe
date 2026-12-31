@@ -4,6 +4,7 @@ cd "$(dirname "$0")"
 # Swift Build can stamp the deployment target as the SDK, enabling legacy AppKit controls.
 minimum="$(plutil -extract LSMinimumSystemVersion raw Info.plist)"
 sdk="$(xcrun --sdk macosx --show-sdk-version)"
+bash Tools/build-tinyasr.sh
 swift build -c release -Xlinker -platform_version -Xlinker macos -Xlinker "$minimum" -Xlinker "$sdk"
 bin="$(swift build -c release --show-bin-path)"
 linked_sdk="$(otool -l "$bin/VoXcribe" | awk '$1 == "sdk" { print $2 }')"

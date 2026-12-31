@@ -6,8 +6,8 @@ enum MovieLayout: String, CaseIterable, Codable {
   var limit: Int { self == .auto ? 1 : (self == .inset ? 2 : 4) }
 }
 
-struct MovieSelection: Equatable {
-  enum Sound { case all, individual, backup }
+struct MovieSelection: Equatable, Codable {
+  enum Sound: String, Codable { case all, individual, backup }
   var order: [Int]
   var enabled: Set<Int>
   var excluded = Set<Int>()
@@ -30,7 +30,13 @@ struct MoviePreferences: Codable, Equatable {
   static func load(from defaults: UserDefaults) -> Self {
     guard let data = defaults.data(forKey: key),
       let value = try? PropertyListDecoder().decode(Self.self, from: data),
-      [720, 1080].contains(value.height), [5, 15, 30].contains(value.fps),
+      value.valid else { return Self() }
+    return value
+  }
+
+  var valid: Bool {
+    let value = self
+    guard [720, 1080].contains(value.height), [5, 15, 30].contains(value.fps),
       MovieStyle.scaleRange.contains(value.style.scale),
       MovieStyle.chatWidthRange.contains(value.style.chatWidth),
       (0...1).contains(value.style.chatOverlap),
@@ -42,8 +48,8 @@ struct MoviePreferences: Codable, Equatable {
       [64, 96, 128].contains(value.style.encoding.audioKbps),
       MovieEncoding.manualRange.contains(value.style.encoding.manualKbps),
       !(value.style.overlay == .chat && value.style.subtitles == .burned)
-    else { return Self() }
-    return value
+    else { return false }
+    return true
   }
 
   func save(to defaults: UserDefaults) {
@@ -151,12 +157,12 @@ struct MovieProject {
   let media: Media
   let audioFile: RecordingTrash.File
   let journalFile: RecordingTrash.File
-  let heading: MovieHeading
+  var heading: MovieHeading
   let lanes: [Lane]
   let parts: [Part]
   let card: MovieCard
   var voices: [Track] {
-    media.tracks.filter { $0.label != MeetingLabel.mix && $0.label != "Микс" && $0.label != MeetingLabel.backup }
+    media.tracks.filter { !MeetingLabel.isMix($0.label) && $0.label != MeetingLabel.backup }
   }
   var backup: Track? { media.tracks.first { $0.label == MeetingLabel.backup } }
   func soundTracks(_ choice: MovieSelection) -> [Track] {
@@ -164,7 +170,7 @@ struct MovieProject {
     case .backup: return media.tracks.filter { $0.label == MeetingLabel.backup }
     case .individual: return voices.filter { choice.voices.contains($0.id) }
     case .all:
-      if let mix = media.tracks.first(where: { $0.label == MeetingLabel.mix || $0.label == "Микс" }) { return [mix] }
+      if let mix = media.tracks.first(where: { MeetingLabel.isMix($0.label) }) { return [mix] }
       return voices
     }
   }

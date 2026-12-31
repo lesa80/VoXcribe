@@ -6,27 +6,33 @@ struct LivePreferences: View {
   @AppStorage("liveAuto") private var automatic = false
   @AppStorage("livePartial") private var partial = true
   @AppStorage("liveOpen") private var open = false
-  @AppStorage("liveRefine") private var refine = true
+  @ObservedObject var job: Transcription
+  @AppStorage("tinyEconomy") private var economy = false
   @AppStorage("liveModel") private var model = SpeechModel.giga.rawValue
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Label("Во время записи", systemImage: "captions.bubble").font(.headline)
+      Label("Онлайн-транскрибация", systemImage: "captions.bubble").font(.headline)
       Text("Речь распознаётся на этом Mac. Чат и субтитры доступны в виджете записи.")
         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      SettingSwitch(title: "Встречи Jitsi Meet", isOn: $meeting)
+      SettingSwitch(title: "Встречи в Chrome", isOn: $meeting)
       SettingSwitch(title: "Ручная запись, включая запись экрана", isOn: $manual)
       SettingSwitch(title: "Автозапись по речи", isOn: $automatic)
-      Picker("Модель для новых записей", selection: $model) {
-        ForEach(SpeechModel.allCases.filter { $0 != .vad && ($0.installed || $0 == .giga || $0.rawValue == model) }) {
-          Text($0.title + ($0.installed ? "" : " · требуется установка")).tag($0.rawValue)
+      Picker("Движок для новых записей", selection: $model) {
+        ForEach(SpeechModel.recognizers) { engine in
+          let ready = job.models.contains { $0.id == engine && $0.installed }
+          Text(engine.title + (ready ? "" : " · требуется установка")).tag(engine.rawValue).disabled(!ready)
         }
+      }
+      if model == SpeechModel.tiny.rawValue {
+        SettingSwitch(title: "Экономичный режим TinyASR", isOn: $economy)
+      }
+      if !job.models.contains(where: { $0.id.rawValue == model && $0.installed }) {
+        Label("Скачайте выбранный движок ниже или выберите установленный.", systemImage: "exclamationmark.triangle")
+          .foregroundStyle(.orange)
       }
       SettingSwitch(title: "Показывать незавершённые реплики", isOn: $partial)
       SettingSwitch(title: "Открывать чат в виджете при старте", isOn: $open)
-      SettingSwitch(title: "Уточнять текст после записи", isOn: $refine)
-      Text("Уточнение создаёт отдельную версию по всей записи. Исходный текст чата сохраняется.")
-        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
   }
 }

@@ -2,7 +2,7 @@
 
 [Архитектура](README.md) · [Формат расшифровки](TRANSCRIPT.md)
 
-**В центре модели — путь к исходному аудиофайлу.** По нему VoXcribe создаёт карточку записи, находит связанные файлы и открывает дорожки. У импортированного файла сохраняется исходный путь. Отдельная копия при импорте не создаётся.
+Каждый проект имеет постоянный UUID. [Манифест](../../Sources/VoXcribe/ProjectFolder.swift) `project.json` хранит название, относительные пути к медиафайлам, дорожки, версии текста и параметры проекта. Импорт помещает в проект независимую копию выбранных материалов.
 
 ## Как связаны данные
 
@@ -10,18 +10,18 @@
 
 ```mermaid
 flowchart TD
-    SQL["SQLite · recordings.path"] --> Clip["Запись · Clip.id"]
+    SQL["SQLite · projects.id и path"] -.-> Manifest["project.json · UUID"]
     SQL -->|"info · 0..1"| Cache["Метаданные в BLOB"]
-    Clip -.->|"0..1 доступный файл"| Media["Аудио · Media"]
+    Manifest -->|"primary"| Clip["Запись · Clip.id"] -->|"0..1 доступный файл"| Media["Аудио · Media"]
     Media -->|"1..N"| Track["Дорожка · Track"]
-    Clip -.->|"ключ · путь аудио"| Links["UserDefaults · transcriptHistory"]
+    Manifest --> Links["versions"]
     Links -.->|"0..N версий"| TXT["Текущий текст · TXT"]
     TXT -.->|"0..1 парный JSON"| Archive["TranscriptArchive"]
     Archive -->|"0..N"| Revision["Замена · Revision"]
     Archive -->|"0..N"| Chunk["Сегмент · Chunk"]
     Chunk -->|"0..N"| Word["Слово · Word"]
     Chunk -.->|"track · 0..1"| Track
-    Links -.->|"0..1 на встречу"| Journal["Журнал · .jitsi.json"]
+    Manifest -.->|"media · 0..1 на встречу"| Journal["Журнал · .jitsi.json"]
     Journal -->|"0..N"| Event["Изменение комнаты · Event"]
     Journal -->|"0..N"| Video["Описание фрагмента · VideoClip"]
     Video -.->|"suffix · 0..1 файл"| MP4["Фрагмент · .jitsi.mp4"]
@@ -33,8 +33,8 @@ flowchart TD
 
 | Хранилище | Содержимое | Как найти |
 | --- | --- | --- |
-| Каталог SQLite | Пути и кэш метаданных | `~/Library/Application Support/VoXcribe/<bundleID>.sqlite` |
-| Папка записей | Готовые M4A, версии текста, журнал и фрагменты видео | По умолчанию `~/Music/VoXcribe`, выбор папки хранится в `recordingFolderPath` |
+| Каталог SQLite | UUID, пути, закладки и кэш метаданных | `~/Library/Application Support/VoXcribe/<bundleID>-projects.sqlite` |
+| Папка проектов | Отдельная папка для каждой записи | По умолчанию `~/Music/VoXcribe`, выбор папки хранится в `recordingFolderPath` |
 | UserDefaults | Связи файлов, очереди и предпочтения | Ключи перечислены ниже |
 | Папка восстановления | Временные дорожки и файлы незавершённого экспорта | `~/Library/Application Support/VoXcribe/Recordings/<UUID>/` |
 | Локальные модели | Загруженные файлы распознавания и детекции речи | `~/Library/Application Support/VoXcribe/Models/` |
@@ -43,31 +43,35 @@ flowchart TD
 
 ### Индекс библиотеки
 
-[RecordingIndex](../../Sources/VoXcribe/RecordingIndex.swift) создаёт одну прикладную таблицу. Внешних ключей нет.
+[RecordingIndex](../../Sources/VoXcribe/RecordingIndex.swift) создаёт две таблицы.
 
 ```sql
 CREATE TABLE IF NOT EXISTS recordings(path TEXT PRIMARY KEY, info BLOB);
+CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, path TEXT UNIQUE, bookmark BLOB);
 ```
 
-- `path` — путь к файлу. В памяти ему соответствует `Clip.id` типа `URL`.
+- `projects.id` хранит UUID проекта. Закладка помогает найти перемещённую папку. `path` указывает на основной медиафайл, его URL используется как `Clip.id` в текущем сеансе.
 - `info` — необязательный JSON в BLOB. При добавлении записи индекс получает только путь. После проверки файла приложение заполняет `size` (байты), `modified` (дата изменения), `date` (дата создания или изменения), `seconds` (длительность) и `source` (подпись источника). Кэш используется повторно при совпадении размера и даты изменения.
 - `Clip.missing` и `Clip.done` вычисляются при проверке аудио и поиске TXT. Эти признаки в таблицу не записываются.
 
-### Пример набора файлов
-
-Имена условные. Две версии текста относятся к одной записи. В примере журнал описывает один видеофрагмент.
+### Пример папки проекта
 
 ```text
-Встреча.m4a
-Встреча.txt
-Встреча.transcript.json
-Встреча (2).txt
-Встреча (2).transcript.json
-Встреча.jitsi.json
-Встреча · 001 Вся вкладка конференции.jitsi.mp4
+Совещание/
+  project.json
+  Media/
+    Совещание.m4a
+    Совещание.jitsi.json
+    Совещание · 001 Вся вкладка конференции.jitsi.mp4
+  Transcripts/
+    <UUID>.txt
+    <UUID>.transcript.json
+  Edit/
+    video.json
+  Exports/
 ```
 
-[Recordings](../../Sources/VoXcribe/Recordings.swift) хранит в `transcriptHistory` словарь `[String: [String]]`. Ключ — путь аудио, значение — упорядоченный список путей к TXT, JSON и фрагментам MP4. При открытии приложение выбирает **последний существующий TXT в списке**. Номер в имени и дата изменения файла порядок не определяют.
+`versions` содержит идентификаторы версий, пути к текстам и ссылки на родительские версии. `current` и `pinned` хранят выбор версии. У старых записей до переноса связь с файлами задаёт `transcriptHistory`.
 
 ### Аудио, текст и правки
 
@@ -95,14 +99,14 @@ CREATE TABLE IF NOT EXISTS recordings(path TEXT PRIMARY KEY, info BLOB);
 
 | Ключ UserDefaults | Что переживает перезапуск |
 | --- | --- |
-| `recordings`, `catalogMigrated` | Список путей для миграции и резервного режима при недоступности SQLite, признак миграции. |
-| `transcriptHistory` | Связи исходного аудио с файлами. Старый ключ `transcripts` читается для совместимости. |
+| `projectIndexReady`, `projectsFallback` | Состояние индекса проектов и резервные пути при недоступности SQLite. Старые `recordings` и `catalogMigrated` нужны при переходе. |
+| `transcriptHistory`, `migratedProjects` | Связи файлов старых записей и данные для возврата к исходным файлам после переноса. |
 | [pendingExports](../../Sources/VoXcribe/AudioExportJob.swift) | Массив заданий с идентификатором папки восстановления и назначением экспорта. В папке находятся PCM, для встречи также возможны `meeting.json`, `room.json` и видео. |
-| [recognitionQueue](../../Sources/VoXcribe/Transcription.swift) | Очередь автоматического распознавания. У запроса есть `url`, `model`, `vad` и `language`. |
+| [recognitionQueue](../../Sources/VoXcribe/Transcription.swift) | Очередь распознавания хранит путь, UUID проекта при наличии, модель, язык и параметры обработки речи. |
 | [connectOptions, ignoreJitsi](../../Sources/VoXcribe/Conference.swift) и [jitsiVideo](../../Sources/VoXcribe/MeetingVideo.swift) | Настройки интеграции и автозаписи, игнорирование Jitsi, набор видеоисточников, качество и частота кадров. |
 
-Черновики аудиомонтажа и выбор параметров сборки видео хранятся [в памяти по URL записи](../../Sources/VoXcribe/Recordings.swift). При закрытии приложения эти настройки конкретного монтажа теряются. Экспортированный файл существует отдельно.
+[MovieEditor](../../Sources/VoXcribe/MovieEditor.swift) сохраняет параметры видеомонтажа проекта в `Edit/video.json`. Черновики аудиомонтажа остаются в памяти до завершения сеанса. Файлы экспорта сохраняются отдельно.
 
 ## Что происходит при удалении
 
-«Убрать из списка» удаляет путь из каталога и очищает состояние редактора. Файлы остаются на диске. При перемещении в Корзину [RecordingTrash](../../Sources/VoXcribe/RecordingTrash.swift) проверяет идентичность файлов. Если выбрано удаление связанных файлов, общий файл можно перенести в Корзину только при выборе всех его владельцев. Для успешно удалённых записей очищаются также соответствующие элементы `transcriptHistory`.
+«Убрать из списка» удаляет запись из каталога. Файлы остаются на диске. Перед переносом папки проекта в Корзину [Recordings](../../Sources/VoXcribe/Recordings.swift) проверяет её состав, вложенные проекты и связи с другими записями. Для дополнительных файлов требуется отдельное подтверждение. У старых записей [RecordingTrash](../../Sources/VoXcribe/RecordingTrash.swift) проверяет идентичность отдельных файлов и защищает файлы, используемые другими записями.

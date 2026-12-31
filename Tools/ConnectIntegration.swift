@@ -144,10 +144,14 @@ import SwiftUI
     var data = Data()
     for line in replies { data.append(try JSONEncoder().encode(line)); data.append(10) }
     try data.write(to: journal)
-    let attached = try await live.attach(dir, to: file, recordings: files)
-    let livePath = files.transcript(file)!
+    let result = try await live.finishText(dir, file)
+    guard let decoded = result.archive else { preconditionFailure("Missing live text") }
+    let livePath = try files.textLocation(for: file)
+    try decoded.save(decoded.original, to: livePath)
+    try files.saveVersion(livePath, for: file, archive: decoded)
+    precondition(files.transcript(file) == livePath)
     let saved = TranscriptArchive.read(livePath, text: try String(contentsOf: livePath), duration: media.duration)
-    precondition(attached && saved.versionName == "Во время записи")
+    precondition(result.used && saved.versionName == "Во время записи")
     precondition(saved.segments.map(\.track) == [mic, system] && saved.segments.last?.end == media.duration)
     precondition(Transcription.textPath(for: file) != livePath)
     print("PASS live transcript recovery, order, mapped tracks, duration and separate refinement path")
@@ -180,57 +184,62 @@ import SwiftUI
       try original.save(original.original, to: source)
       files.add(file)
       files.noteText(source, for: file, paired: true)
-      files.projectSection = .transcript
-      files.projectFocus = true
-      job.processText(media, normalize: false, version: source)
-      guard let launch = job.launch else { preconditionFailure("Missing document sheet") }
-      precondition(launch.source == source && launch.media.url == file && !job.inEditor && job.media == nil)
-      job.launch = nil
-      precondition(files.projectSection == .transcript && files.projectFocus && files.projectDocument == nil)
-      let library = LanguageLibrary()
-      var options = LanguageOrigin(source: "", fingerprint: "", profile: LanguageProfile(model: "fake"),
-        prompt: library.prompts[1], glossaries: [], anonymous: true, gap: 1.5, wholeDictionary: false, singleTracks: [])
-      let plan = try LanguagePlan(path: source, labels: labels, duration: media.duration, origin: options)
-      let work = LanguageWork(launch: launch, source: plan)
-      job.languageWork = work
-      let otherProject = dir.appendingPathComponent("other-project.m4a")
-      files.add(otherProject)
-      files.projectSection = .audio
-      job.resumeLanguage(work)
-      precondition(job.launch?.id == launch.id && !job.inEditor && files.projectSection == .audio)
-      job.launch = nil
-      precondition(files.current?.id == otherProject)
-      job.resumeLanguage(work)
-      job.languageWork = nil
-      let paths = try plan.origin.publish("# Протокол встречи\n\nТестовый документ", beside: file)
-      job.showDocument(paths, for: file)
-      job.launch = nil
-      precondition(files.current?.id == file && files.projectDocument == paths[1])
-      precondition(files.projectSection == .documents && !job.inEditor)
-      job.processText(media, normalize: false, version: source, original: plan.origin)
-      precondition(job.launch?.original?.source == source.path && !job.inEditor)
-      job.launch = nil
-      precondition(files.projectSection == .documents && files.projectDocument == paths[1])
-      job.prepareProjectText(media, path: source, archive: original, saved: original.original)
-      job.processText(media, normalize: true, version: source)
-      precondition(job.launch?.normalize == true && job.resultURL == source && !job.inEditor)
-      job.launch = nil
-      options.prompt = library.prompts[0]
-      var normalized = try LanguagePlan(path: source, labels: labels, duration: media.duration, origin: options)
-      for i in normalized.groups.indices { normalized.groups[i].proposal = normalized.groups[i].text + "." }
-      let draft = try LanguageDraft(audio: file, plan: normalized)
-      job.openReview(draft, media: media)
-      precondition(job.activeReview?.draft.id == draft.id && files.projectSection == .normalized && !job.inEditor)
-      job.activeReview = nil
-      job.showing = true
-      job.processText(media, normalize: false)
-      precondition(job.launch?.source == source && job.inEditor)
-      job.launch = nil
-      job.backToList()
-      job.open(file, destination: .overview)
-      precondition(!job.inEditor)
-      job.reset()
-      print("PASS project dialogs, cancel, background work, document selection, repeat, review, editor and import")
+      let plan = try files.inspectLegacy(files.current!)
+      let managed = try await plan.run(in:dir,archive:false)
+      files.finishMigration(managed,source:file,job:job)
+      precondition(files.current?.projectID == managed.info.id)
+      precondition(ProjectFolder.singleLineTitle("Новая ") == "Новая ")
+      for separator in ["\n", "\r", "\r\n", "\u{0085}", "\u{2028}", "\u{2029}"] {
+        precondition(ProjectFolder.singleLineTitle(" Новая \(separator) встреча ") == "Новая встреча")
+        precondition(ProjectFolder.singleLineTitle("Встреча\(separator)Встреча") == "Встреча")
+      }
+      precondition(ProjectFolder.singleLineTitle("Раз два раз два") == "Раз два раз два")
+      precondition((try? ProjectFolder.clean("  \r\n \u{2028} ")) == nil)
+      try files.rename(managed.audio, to: "Новая встреча\nНовая встреча", job: job)
+      let renamed = files.current!
+      precondition(renamed.name == "Новая встреча" && renamed.id != managed.audio)
+      let indexFile = dir.appendingPathComponent("catalog.sqlite")
+      let index = RecordingIndex(indexFile)!
+      let folder = files.projects[renamed.id]!
+      let onDisk = try ProjectFolder.open(folder.root)
+      precondition(onDisk.info.title == "Новая встреча" && folder.root.lastPathComponent.hasSuffix(" Новая встреча"))
+      print("PASS single-line project name, pasted line breaks and duplicate title")
+      precondition(index.change(add:[file.path]))
+      precondition(index.change(add:[renamed.id.path],remove:[file.path],project:folder))
+      let again = RecordingIndex(indexFile,readOnly:true)!
+      precondition(again.load()?.map(\.0) == [renamed.id.path])
+      let location = again.locations()[renamed.id.path]!
+      precondition(location.locate(renamed.id)?.info.id == managed.info.id)
+      let moved = try await Media(renamed.id)
+      precondition(files.isOwnReply(track:mic,in:moved))
+      let reopened = Recordings(defaults:defaults)
+      precondition(reopened.clips.contains { $0.projectID == managed.info.id && $0.name == renamed.name })
+      let paths = reopened.versions(renamed.id)
+      precondition(paths.count == 2)
+      let viewer = Transcription(files: reopened)
+      reopened.add(renamed.id)
+      reopened.playhead.move(to: 0.3, url: renamed.id)
+      viewer.open(renamed.id, existing: true, asChat: false, version: paths[0], keepPlayback: true)
+      for (step, index) in [0, 1, 0].enumerated() {
+        if step > 0 { viewer.selectVersion(paths[index]) }
+        for _ in 0..<200 where viewer.document == nil { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(viewer.document != nil && viewer.resultURL == paths[index])
+        precondition(reopened.originalPath == paths[index] && reopened.transcript(renamed.id) == paths[1])
+        precondition(reopened.playhead.position(renamed.id) == 0.3)
+        if step == 0 { viewer.text += " черновик" }
+        if step == 1 {
+          precondition(!viewer.chat && !viewer.modified && viewer.pendingEdits(for: paths[0]))
+          viewer.chat = true
+        }
+        if step == 2 { precondition(viewer.chat && viewer.modified && viewer.text.hasSuffix(" черновик")) }
+      }
+      let current = try ProjectFolder.open(folder.root)
+      precondition(current.version(current.info.current) == paths[0])
+      print("PASS version navigation, playback, drafts and default version")
+      let external = dir.appendingPathComponent("Moved",isDirectory:true)
+      try FileManager.default.moveItem(at:folder.root,to:external)
+      precondition(location.locate(renamed.id)?.root.standardizedFileURL.path == external.standardizedFileURL.path)
+      print("PASS project rename, reload, versions, microphone, UUID, SQLite, external move and bookmark")
     }
     let imported = try await Export(folder: dir, destination: .chosen(dir.appendingPathComponent("import.m4a")))
       .save(trackLabels: [0: "Вы", 1: "Участник"])
@@ -376,6 +385,91 @@ import SwiftUI
     try ConnectInstaller.install(site: JitsiSite(host: "portal.example.test", embeddedHost: "video.example.test"))
     precondition(ConnectInstaller.site.key == "portal.example.test|video.example.test")
     print("PASS direct and embedded site settings")
+    let embedded = ConnectInstaller.site
+    precondition(!ConnectInstaller.hasTelemost)
+    try ConnectInstaller.install(site: JitsiSite(), telemost: true)
+    precondition(ConnectInstaller.site.host.isEmpty && ConnectInstaller.hasTelemost)
+    precondition(ConnectInstaller.installedManifest?["host_permissions"] as? [String] == [ConnectInstaller.telemostPattern])
+    try ConnectInstaller.install(site: embedded)
+    let scripts = ConnectInstaller.installedManifest?["content_scripts"] as! [[String: Any]]
+    precondition(ConnectInstaller.site == embedded && scripts.count == 4)
+    precondition(scripts[2]["js"] as? [String] == ["video.js", "telemost.js", "adapter.js"])
+    precondition(scripts[2]["matches"] as? [String] == [ConnectInstaller.telemostPattern])
+    let teleSession = Session()
+    let tele = teleSession.conference
+    tele.options = ConnectOptions(available: true, monitor: false, backup: false)
+    tele.telemostAuto = false
+    tele.followsTelemost = true
+    tele.setIgnoringJitsi(true)
+    if ProcessInfo.processInfo.environment["VX_TELEMOST"] == "1" {
+      try teleSession.recordingFolder.select(folder)
+      teleSession.transcription.autoTranscribe = false
+      tele.telemostSources = [.mine, .screen, .cameras]
+      tele.telemostAuto = true
+      try Data().write(to: folder.appendingPathComponent("browser-ready"))
+      var renamed = false
+      var checking = false
+      let deadline = Date().addingTimeInterval(40)
+      Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { _ in
+        Task { @MainActor in
+          if Date() > deadline {
+            print("Timeout", tele.status, teleSession.problem ?? "")
+            exit(1)
+          }
+          if tele.recording && !renamed && tele.videoCount == 3 {
+            precondition(tele.isTelemost && tele.count == 3)
+            tele.renameVoice("r-voice-1", to: "Анна")
+            renamed = true
+          }
+          guard !checking, teleSession.phase == .idle, teleSession.exports.isEmpty,
+            let url = teleSession.recordings.current?.id else { return }
+          checking = true
+          do {
+            let media = try await Media(url)
+            let labels = media.tracks.map { media.label(for: $0) }
+            print("Telemost", labels)
+            precondition(renamed && labels == ["Микс Телемоста", "Вы", "Анна", "Голос 2"])
+            let project = try await MovieProject.load(url)
+            precondition(Set(project.lanes.map(\.kind)) == [.mine, .screen, .cameras])
+            let clips = try VideoJournal.read(url).journal.videoClips ?? []
+            let cameras = clips.filter { $0.source == .cameras }
+            precondition(cameras.count == 2 && cameras[1].audioSeconds - cameras[0].audioSeconds > 3)
+            print("PASS Telemost auto-start → native bridge → renamed M4A tracks → reopened video project")
+            exit(0)
+          } catch {
+            print(error)
+            exit(5)
+          }
+        }
+      }
+      RunLoop.main.run()
+      return
+    }
+    let testID = UUID().uuidString
+    func sendTele(_ type: String, jitsi: Bool = false) throws {
+      let event: [String:Any] = ["type":type, "n":1, "telemostEnabled":true,
+        "version":ConnectInstaller.installedVersion!, "site":jitsi ? embedded.key : JitsiSite.telemost.key,
+        "meeting":testID,
+        "people":[["id":"r-voice-1", "role":"voice", "name":"Голос 1", "muted":false, "available":true]]]
+      _ = tele.receive(try JSONSerialization.data(withJSONObject:event))
+    }
+    try sendTele("room")
+    precondition(tele.connected && tele.isTelemost && tele.canStart && !tele.automatic)
+    tele.renameVoice("r-voice-1", to: "Анна")
+    try sendTele("room")
+    try sendTele("end", jitsi: true)
+    precondition(tele.connected && tele.people.first?.name == "Анна")
+    try sendTele("end")
+    precondition(!tele.connected)
+    try sendTele("room")
+    precondition(tele.people.first?.name == "Голос 1")
+    tele.followsTelemost = false
+    try sendTele("room")
+    precondition(!tele.connected)
+    tele.followsTelemost = true
+    tele.setIgnoringJitsi(false)
+    try ConnectInstaller.install(site: embedded, telemost: false)
+    print("PASS Telemost opt-in, isolated room events, voice naming, reset and monitor switch")
     guard ConnectInstaller.prepared else { exit(6) }
     // A participant's identity and waveform must fit side by side before switching layouts.
     let row = LiveTrackRow(
@@ -411,23 +505,6 @@ import SwiftUI
       first.cleanupAfterMerge = true
       first.confirm = true
       precondition(first.cleanupAfterMerge && Recordings(defaults: defaults).cleanupAfterMerge)
-      var library = LanguageLibrary()
-      library.profiles.append(LanguageProfile(name: "Test", model: "local"))
-      let edits = LanguageEdits(library: library, defaults: defaults)
-      edits.load(library.profiles[1])
-      edits.load(library.prompts[2])
-      let restored = LanguageEdits(library: library, defaults: defaults)
-      precondition(restored.profile.id == library.profiles[1].id && !restored.primary && !restored.unsaved)
-      precondition(restored.prompt.id == library.prompts[2].id)
-      let initial = restored.catalogueID
-      restored.profile.model = "different"
-      precondition(restored.catalogueID == initial)
-      restored.profile.token = true
-      restored.secret = "test-only"
-      let keyed = restored.catalogueID
-      restored.profile.address = "http://localhost:1234/v1"
-      precondition(restored.secret.isEmpty && restored.catalogueID != keyed && keyed != initial)
-      print("PASS remembered connection and merge option, model request invalidation")
     }
     let a = Device(id: 1, uid: "A", name: "Встроенный", isDefault: true)
     let b = Device(id: 2, uid: "B", name: "Наушники")
@@ -460,6 +537,19 @@ import SwiftUI
     let elapsed = ProcessInfo.processInfo.systemUptime - then
     precondition(grouped.days.flatMap { grouped.items[$0] ?? [] }.map(\.id) == clips.map(\.id))
     print("PASS grouping 500 clips in ms",elapsed*1000)
+    let today = Calendar.current.startOfDay(for: Date())
+    func sample(_ days: Int, _ hour: Int) -> Clip {
+      let day = Calendar.current.date(byAdding: .day, value: -days, to: today)!
+      return Clip(id: folder.appendingPathComponent("\(days)-\(hour).m4a"),
+                  date: Calendar.current.date(bySettingHour: hour, minute: 0, second: 0, of: day)!)
+    }
+    let recent = sample(0, 9), oldest = sample(8, 13)
+    let morning = sample(1, 8), evening = sample(1, 18)
+    let mixed = RecordingSections([recent, oldest, morning, evening])
+    precondition(mixed.days == ["Сегодня", morning.day, oldest.day] && morning.day != "Вчера")
+    precondition(mixed.ordered.map(\.id) == [recent.id, evening.id, morning.id, oldest.id])
+    precondition(mixed.items[morning.day]?.map(\.id) == [evening.id, morning.id])
+    print("PASS newest projects first across migrated days and within a day")
     let dbURL = folder.appendingPathComponent("test.sqlite")
     do {
       let db = RecordingIndex(dbURL)!
@@ -726,9 +816,6 @@ import SwiftUI
     job.setup = ModelSetup(fromSettings: true)
     window.sendEvent(esc)
     precondition(job.setup == nil && session.showingSettings && files.multi)
-    session.settingsEdits?.expanded = true
-    window.sendEvent(esc)
-    precondition(session.settingsEdits?.expanded == false && session.showingSettings)
     window.sendEvent(esc)
     precondition(!session.showingSettings && files.multi)
     files.search = true
@@ -737,7 +824,7 @@ import SwiftUI
     precondition(!files.search && files.query.isEmpty && files.multi)
     window.sendEvent(esc)
     precondition(!files.multi && files.current?.id == saved)
-    print("PASS Esc closes setup, expanded fields, settings, search and multi-selection in order")
+    print("PASS Esc closes setup, settings, search and multi-selection in order")
     files.projectFocus = true
     job.showAudio(selected)
     precondition(job.inEditor && files.editing != nil)
@@ -1145,7 +1232,7 @@ import SwiftUI
           precondition(
             sawSignal && restarted && !session.autoEnabled && !session.hasActiveRecording && !files.showingLive && !job.inEditor
             && files.clips.count == 3 && files.clips.allSatisfy {
-              $0.name.range(of: #"^\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2} План отдела"#,
+              $0.projectID != nil && $0.id.lastPathComponent.range(of: #"^\d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2} План отдела"#,
                 options: .regularExpression) != nil
             } && session.allows(.start)
           )

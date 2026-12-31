@@ -33,6 +33,7 @@ struct BrowserEvent: Decodable {
   var n: Int
   var version: String?
   var canReload: Bool?
+  var telemostEnabled: Bool?
   var site: String?
   var meeting: String?
   var metadata: JitsiRoom?
@@ -78,8 +79,8 @@ struct MeetingMeter {
       UserDefaults.standard.set(try? JSONEncoder().encode(options), forKey: "connectOptions")
       configureLaunch()
       updateTimer()
-      if !options.available && room != nil && !recording { clearMeeting() }
-      if options.automatic && !oldValue.automatic {
+      if !isTelemost && !options.available && room != nil && !recording { clearMeeting() }
+      if !isTelemost && options.automatic && !oldValue.automatic {
         blockedAfterError = nil
         skipAutoStart = false
         maybeStart()
@@ -93,28 +94,69 @@ struct MeetingMeter {
     get { !ignoringJitsi }
     set { setIgnoringJitsi(!newValue) }
   }
-  private var acceptsMeetings: Bool { options.available && followsJitsi }
+  @Published private(set) var telemostAvailable = ConnectInstaller.hasTelemost
+  @Published private(set) var isTelemost = false
+  @Published var followsTelemost = !UserDefaults.standard.bool(forKey: "ignoreTelemost") {
+    didSet {
+      UserDefaults.standard.set(!followsTelemost, forKey: "ignoreTelemost")
+      configureLaunch()
+      if !followsTelemost && isTelemost && !recording { clearMeeting() }
+      owner?.objectWillChange.send()
+    }
+  }
+  @Published var telemostAuto = UserDefaults.standard.bool(forKey: "telemostAuto") {
+    didSet {
+      UserDefaults.standard.set(telemostAuto, forKey: "telemostAuto")
+      if isTelemost && telemostAuto && !oldValue {
+        blockedAfterError = nil
+        skipAutoStart = false
+        maybeStart()
+      }
+      owner?.objectWillChange.send()
+    }
+  }
+  var activeSite: JitsiSite { isTelemost ? .telemost : site }
+  var automatic: Bool { isTelemost ? telemostAuto : options.automatic }
+  var anyAvailable: Bool { options.available || telemostAvailable }
+  var monitorsJitsi: Bool { options.available && followsJitsi && !site.host.isEmpty }
+  var monitorsTelemost: Bool { telemostAvailable && followsTelemost }
+  private var acceptsMeetings: Bool { isTelemost ? monitorsTelemost : monitorsJitsi }
 
   func setIgnoringJitsi(_ ignore: Bool) {
     guard !recording, ignore != ignoringJitsi else { return }
     ignoringJitsi = ignore
     UserDefaults.standard.set(ignore, forKey: "ignoreJitsi")
     configureLaunch()
-    if ignore && room != nil { clearMeeting() }
+    if !isTelemost && ignore && room != nil { clearMeeting() }
     owner?.objectWillChange.send()
   }
 
-  @Published var choosingVideo = false
+  @Published var telemostSources = VideoOptions.restored(key: "telemostVideo").sources.subtracting([.speaker]) {
+    didSet {
+      let selected = VideoOptions(sources: telemostSources)
+      UserDefaults.standard.set(try? JSONEncoder().encode(selected), forKey: "telemostVideo")
+      if isTelemost { selectVideo(previous: oldValue) }
+    }
+  }
+  var activeVideo: VideoOptions {
+    var settings = video
+    if isTelemost { settings.sources = telemostSources }
+    return settings
+  }
   @Published var video = VideoOptions.restored() {
     didSet {
       UserDefaults.standard.set(try? JSONEncoder().encode(video), forKey: "jitsiVideo")
-      guard recording, let capture = transport.video, oldValue.sources != video.sources else { return }
-      capture.select(video.sources)
-      if oldValue.sources.contains(.tab) != video.sources.contains(.tab) { tabProblem = "" }
-      encoderErrors.formIntersection(video.sources)
-      updateVideoStatus(capture.snapshot())
-      snapshot("video")
+      if !isTelemost { selectVideo(previous: oldValue.sources) }
     }
+  }
+  private func selectVideo(previous: Set<VideoSource>) {
+    let sources = activeVideo.sources
+    guard recording, let capture = transport.video, previous != sources else { return }
+    capture.select(sources)
+    if previous.contains(.tab) != sources.contains(.tab) { tabProblem = "" }
+    encoderErrors.formIntersection(sources)
+    updateVideoStatus(capture.snapshot())
+    snapshot("video")
   }
   @Published private(set) var tabSize = ""
   @Published private(set) var tabProblem = ""
@@ -177,7 +219,7 @@ struct MeetingMeter {
   private var rawPeople = [BrowserPerson]()
   private var journal: JitsiJournal?
   @Published private(set) var roomTitle = ""
-  var recordingTitle: String { roomTitle.isEmpty ? site.title : roomTitle }
+  var recordingTitle: String { roomTitle.isEmpty ? activeSite.title : roomTitle }
 
   nonisolated static func safeTitle(_ title: String?) -> String {
     guard let title, !title.contains("://") else { return "" }
@@ -212,14 +254,15 @@ struct MeetingMeter {
   private var uptime: Double { ProcessInfo.processInfo.systemUptime }
   var count: Int { people.filter { $0.available && (!$0.local || options.own) }.count }
   var status: String {
-    if !options.available { return "Интеграция выключена" }
-    if ignoringJitsi { return "Встречи игнорируются" }
-    if lost { return backupLive ? "Нет связи · пишется резерв" : "Нет связи с Jitsi" }
+    if !anyAvailable { return "Интеграция выключена" }
+    if !monitorsJitsi && !monitorsTelemost { return "Встречи игнорируются" }
+    if lost { return backupLive ? "Нет связи · пишется резерв" : "Нет связи со встречей" }
     if connected {
       if owner?.pendingAutoStop != nil { return "Подтвердите остановку в VoXcribe" }
       if !recording && skipAutoStart { return "Автозапуск пропущен" }
       if owner?.meetingOffer != nil { return "Выберите режим в VoXcribe" }
       if !recording && !canStart { return "Дождитесь завершения записи" }
+      if isTelemost { return "Телемост · аудиопотоков: \(count)" }
       return "В комнате · участников: \(people.count)"
     }
     if !prepared { return "Настроить расширение" }
@@ -261,7 +304,7 @@ struct MeetingMeter {
     updateTimer()
   }
   private func updateTimer() {
-    if !options.available { ticker?.invalidate(); ticker = nil; return }
+    if !anyAvailable { ticker?.invalidate(); ticker = nil; return }
     guard ticker == nil, owner != nil else { return }
     let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
       Task { @MainActor in self?.tick() }
@@ -276,14 +319,16 @@ struct MeetingMeter {
   }
   func configureLaunch() {
     guard prepared else { return }
-    if options.launch && acceptsMeetings {
-      do { try Data().write(to: ConnectInstaller.launch, options: .atomic) } catch {
-        message = error.localizedDescription
-      }
-    } else if FileManager.default.fileExists(atPath: ConnectInstaller.launch.path) {
-      do { try FileManager.default.removeItem(at: ConnectInstaller.launch) } catch {
-        message = error.localizedDescription
-      }
+    let markers = [(ConnectInstaller.launch, monitorsJitsi),
+                   (ConnectInstaller.root.appending(path: "launch-telemost"), monitorsTelemost)]
+    for (url, monitored) in markers {
+      do {
+        if options.launch && monitored {
+          try Data().write(to: url, options: .atomic)
+        } else if FileManager.default.fileExists(atPath: url.path) {
+          try FileManager.default.removeItem(at: url)
+        }
+      } catch { message = error.localizedDescription }
     }
   }
   func editSite(_ edit: Bool) {
@@ -292,13 +337,14 @@ struct MeetingMeter {
     editingSite = edit
   }
 
-  func install(update: Bool = false) {
+  func install(update: Bool = false, addTelemost: Bool = false) {
     guard !recording else { return }
     do {
-      let next = try draft.validated()
-      let replace = update || !prepared || next.key != site.key
+      let next = (addTelemost || update) ? site : try draft.validated()
+      let replace = addTelemost || update || !prepared || next.key != site.key
       if replace {
-        try ConnectInstaller.install(site: next)
+        try ConnectInstaller.install(site: next, telemost: addTelemost || telemostAvailable)
+        telemostAvailable = ConnectInstaller.hasTelemost
         reloadNeeded = prepared
         installedVersion = ConnectInstaller.installedVersion
         updateError = ""
@@ -313,14 +359,15 @@ struct MeetingMeter {
       UserDefaults.standard.set(next.name, forKey: "jitsiSiteName")
       site = next
       editSite(false)
-      options.available = true
+      if !addTelemost && !update { options.available = true }
+      updateTimer()
       if replace {
         try listen()
         try ConnectInstaller.openChrome()
       }
       owner?.objectWillChange.send()
     } catch {
-      if editingSite || !prepared {
+      if !addTelemost && (editingSite || !prepared) {
         siteError = error.localizedDescription
       } else {
         message = error.localizedDescription
@@ -343,7 +390,9 @@ struct MeetingMeter {
     UserDefaults.standard.set(3, forKey: "settingsPage")
     owner?.showingSettings = true
   }
-  func setAuto(_ on: Bool) { options.automatic = on }
+  func setAuto(_ on: Bool) {
+    if isTelemost { telemostAuto = on } else { options.automatic = on }
+  }
   func keepOrdinaryRecording() {
     skipAutoStart = true
     owner?.objectWillChange.send()
@@ -366,11 +415,15 @@ struct MeetingMeter {
     if backup { labels[1] = MeetingLabel.backup }
     recording = true
     if let room {
-      transport.setVideo(MeetingVideo(folder: rec.folder, site: site.key, room: room, options: video))
+      transport.setVideo(MeetingVideo(folder: rec.folder, site: activeSite.key, room: room, options: activeVideo))
     }
+    let site = activeSite
+    var savedOptions = options
+    savedOptions.available = true
+    savedOptions.automatic = automatic
     journal = JitsiJournal(sessionID: room ?? "", site: site.title, host: site.host,
       server: site.server, extensionVersion: version, observedAt: joinedAt,
-      startedAt: rec.startedAt, options: options)
+      startedAt: rec.startedAt, options: savedOptions)
     try syncTracks(rec)
     snapshot("start")
   }
@@ -386,6 +439,11 @@ struct MeetingMeter {
     journal.endedAt = Date()
     journal.duration = rec.seconds
     journal.participantTracks = slots.compactMapValues { labels[$0] }
+    if isTelemost {
+      for (id, name) in labelsByID where id.hasPrefix("r-video-") {
+        journal.participantTracks[id] = MeetingLabel.telemost + name
+      }
+    }
     if let video = transport.video {
       let status = video.snapshot()
       if !status.options.sources.isEmpty { journal.video = status.options }
@@ -438,6 +496,8 @@ struct MeetingMeter {
     rawPeople = []
     blockedAfterError = nil
     skipAutoStart = false
+    isTelemost = false
+    voiceNames = [:]
     labelsByID = [:]
     sourceNames = [:]
     expanded.removeAll()
@@ -448,7 +508,7 @@ struct MeetingMeter {
     owner?.objectWillChange.send()
   }
   private func maybeStart() {
-    guard options.automatic, !skipAutoStart, blockedAfterError != room else { return }
+    guard automatic, !skipAutoStart, blockedAfterError != room else { return }
     start()
   }
   private func tick() {
@@ -517,11 +577,22 @@ struct MeetingMeter {
         }
         slots[p.id] = slots.count + 2
       }
-      if let i = slots[p.id] { labels[i] = MeetingLabel.prefix + p.name }
+      if let i = slots[p.id] { labels[i] = (isTelemost ? MeetingLabel.telemost : MeetingLabel.prefix) + p.name }
     }
     try recorder.setMeeting(names: labels, mix: options.mix, int16: true)
     routeAudio()
   }
+  private var voiceNames = [String: String]()
+  func renameVoice(_ id: String, to name: String) {
+    guard isTelemost, rawPeople.contains(where: { $0.id == id && $0.role == "voice" }) else { return }
+    let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    voiceNames[id] = cleaned.isEmpty ? nil : cleaned
+    people = roster(rawPeople)
+    if recording, let rec = owner?.recorder {
+      do { try syncTracks(rec) } catch { warn(error.localizedDescription) }
+    }
+  }
+
   private func roster(_ list: [BrowserPerson]) -> [BrowserPerson] {
     var seen = Set<String>()
     return list.compactMap { item in
@@ -530,7 +601,7 @@ struct MeetingMeter {
         seen.insert(p.id).inserted
       else { return nil }
       let raw = String(
-        p.name.components(separatedBy: .controlCharacters).joined(separator: " ")
+        (voiceNames[p.id] ?? p.name).components(separatedBy: .controlCharacters).joined(separator: " ")
           .replacingOccurrences(of: " — ", with: " – ").trimmingCharacters(
             in: .whitespacesAndNewlines
           ).prefix(80))
@@ -538,10 +609,15 @@ struct MeetingMeter {
         let base = p.local ? MeetingLabel.localName : raw.isEmpty ? "Участник" : raw
         var n = 1
         var name = base
+        // Telemost tiles are video sources. A manually named audio track
+        // may share their label, but two audio tracks must remain distinct.
+        let videoTile = isTelemost && p.id.hasPrefix("r-video-")
         while (!p.local
-          && [MeetingLabel.localName, "Микрофон", "Система", "Микс", MeetingLabel.backup, MeetingLabel.mix].contains(
+          && [MeetingLabel.localName, "Микрофон", "Система", "Микс", MeetingLabel.backup, MeetingLabel.mix, MeetingLabel.telemostMix].contains(
             name))
-          || labelsByID.contains(where: { $0.key != p.id && $0.value == name })
+          || labelsByID.contains(where: {
+            !videoTile && $0.key != p.id && $0.value == name && !(isTelemost && $0.key.hasPrefix("r-video-"))
+          })
         {
           n += 1
           name = base + " (\(n))"
@@ -553,14 +629,17 @@ struct MeetingMeter {
       return p
     }
   }
-  private func update(_ event: BrowserEvent) throws {
-    guard acceptsMeetings, !site.host.isEmpty, let id = event.meeting, UUID(uuidString: id) != nil,
+  private func update(_ event: BrowserEvent, telemost: Bool) throws {
+    guard telemost ? monitorsTelemost : monitorsJitsi,
+      let id = event.meeting, UUID(uuidString: id) != nil,
       let items = event.people, items.count <= 128, let owner
     else { return }
+    guard room != id || isTelemost == telemost else { return }
     let fresh = room != id
     if fresh {
       if recording { return }
       clearMeeting(keepPreview: true)
+      isTelemost = telemost
       room = id
       joinedAt = Date()
     }
@@ -578,10 +657,10 @@ struct MeetingMeter {
       ? ""
       : event.issue == "suspended"
         ? "Нажмите внутри окна звонка, чтобы Chrome разрешил обработку звука."
-        : "Не удалось подключить аудио Jitsi."
+        : "Не удалось подключить аудио встречи."
     if fresh { owner.roomChanged() }
     if recording, let rec = owner.recorder {
-      if !sessionToken.isEmpty && video.sources.contains(.tab) {
+      if !sessionToken.isEmpty && activeVideo.sources.contains(.tab) {
         let problem = switch event.tabIssue {
         case "encoder": "Chrome не смог закодировать вкладку. Попробуйте 720p."
         case "timeout": "Нет кадров вкладки. Снова откройте VoXcribe Connect на вкладке встречи."
@@ -594,7 +673,7 @@ struct MeetingMeter {
       }
       if !sessionToken.isEmpty {
         let issues = (event.videoIssue ?? "").split(separator: ",")
-        encoderErrors = Set(issues.compactMap { VideoSource(rawValue: String($0)) }).intersection(video.sources)
+        encoderErrors = Set(issues.compactMap { VideoSource(rawValue: String($0)) }).intersection(activeVideo.sources)
         if !encoderErrors.isEmpty || issues.contains("video") { warn("Не удалось закодировать один из видеопотоков.") }
       }
       try syncTracks(rec)
@@ -608,7 +687,7 @@ struct MeetingMeter {
     guard !sessionToken.isEmpty, let room, !lost, let recorder = owner?.recorder else { return }
     transport.video?.route(sessionToken, names: labelsByID, seconds: recorder.seconds)
     let active = Set(people.filter { $0.available && !$0.muted && (!$0.local || options.own) }.map(\.id))
-    transport.audio.route(.init(site: site.key, legacy: legacy, room: room, token: sessionToken,
+    transport.audio.route(.init(site: activeSite.key, legacy: legacy, room: room, token: sessionToken,
       started: startTime, recorder: recorder, slots: slots.filter { active.contains($0.key) }))
   }
   func receive(_ data: Data) -> Data {
@@ -616,7 +695,9 @@ struct MeetingMeter {
       return Data("{}".utf8)
     }
     // Reject a previous site's tab until Chrome has loaded the current allowlist.
-    let compatible = legacy ? event.version == "1.0.0" && event.site == nil : event.site == site.key
+    let telemost = telemostAvailable && event.site == JitsiSite.telemost.key
+    let compatible = legacy ? event.version == "1.0.0" && event.site == nil :
+      telemost || (!site.host.isEmpty && event.site == site.key)
     guard compatible else {
       if !reloadNeeded { reloadNeeded = true }
       return
@@ -625,28 +706,30 @@ struct MeetingMeter {
         ])) ?? Data()
     }
     lastContact = uptime
-    let stale = installedVersion.map { event.version?.compare($0, options: .numeric) == .orderedAscending } ?? false
+    let olderVersion = installedVersion.map { event.version?.compare($0, options: .numeric) == .orderedAscending } ?? false
+    let stale = olderVersion || (telemostAvailable && event.telemostEnabled != true)
     if let v = event.version {
       if version != v {
-        showHelp = false
+        if !stale { showHelp = false }
         version = v
         message = ""
       }
       if reloadNeeded != stale { reloadNeeded = stale }
       if !stale || event.canReload == true {
         // If Chrome keeps reporting the old version, show the manual recovery step.
-        let pending = stale && (room != nil || lastReloadRequest.map { uptime - $0 < 8 } ?? true)
+        let pending = olderVersion && (room != nil || lastReloadRequest.map { uptime - $0 < 8 } ?? true)
         if automaticReload != pending { automaticReload = pending }
       }
     }
     do {
-      let sameRoom = event.meeting == room || (event.meeting == nil && ["1.0.0", "1.1.0"].contains(event.version ?? ""))
+      let sameRoom = telemost == isTelemost && (event.meeting == room ||
+        (event.meeting == nil && ["1.0.0", "1.1.0"].contains(event.version ?? "")))
       switch event.type {
-      case "room": try update(event)
+      case "room": try update(event, telemost: telemost)
       case "pcm": transport.audio.consume([event])
-      case "issue": if event.meeting == room { issue = "Не удалось прочитать дорожки Jitsi." }
+      case "issue": if sameRoom { issue = "Не удалось прочитать дорожки встречи." }
       case "end":
-        if let id = event.meeting, id == room {
+        if sameRoom, let id = event.meeting, id == room {
           if recording { owner.finish() }
           clearMeeting()
         }
@@ -672,7 +755,7 @@ struct MeetingMeter {
         recording ? (owner.phase == .paused ? "paused" : "recording") : canStart ? "ready" : "idle"
       // Only an idle worker probe can request a reload. A room heartbeat, popup
       // action, disconnect grace period or paused recording must never trigger one.
-      if stale, event.type == "status", event.canReload == true, event.meeting == nil,
+      if olderVersion, event.type == "status", event.canReload == true, event.meeting == nil,
         room == nil, !recording, owner.phase == .idle,
         lastReloadRequest.map({ uptime - $0 > 30 }) ?? true {
         if !automaticReload { automaticReload = true }
@@ -683,7 +766,7 @@ struct MeetingMeter {
       reply["state"] = state
       reply["status"] = recording ? owner.status : status
       reply["seconds"] = Int(owner.elapsed)
-      reply["armed"] = acceptsMeetings
+      reply["armed"] = telemost ? monitorsTelemost : monitorsJitsi
       reply["canStart"] = canStart
       reply["title"] = connected ? recordingTitle : ""
       reply["meeting"] = connected
@@ -698,7 +781,7 @@ struct MeetingMeter {
           reply["tabSize"] = snapshot.tabSize
         }
       }
-      if event.meeting == room && acceptsMeetings && recording && connected { reply["token"] = sessionToken }
+      if telemost == isTelemost && event.meeting == room && acceptsMeetings && recording && connected { reply["token"] = sessionToken }
     }
     return (try? JSONSerialization.data(withJSONObject: reply)) ?? Data("{}".utf8)
   }

@@ -7,9 +7,7 @@ struct TranscriptArchive: Codable {
   let duration: Double
   let original: String
   let segments: [Chunk]
-  // The original ASR remains the review baseline. Each normalized version owns
-  // an independent, timed baseline for the player and later manual edits.
-  var normalization: Data?
+  // Older transcripts may have an independent timed baseline for playback.
   var aligned: [Chunk]?
   var alignedText: String?
   var parentFile: String?
@@ -21,6 +19,28 @@ struct TranscriptArchive: Codable {
     let inserted: String
   }
   private(set) var history: [Revision]?
+
+  // Read the old marker without decoding or re-encoding the processing request.
+  private enum LegacyKey: String, CodingKey { case normalization }
+
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: CodingKeys.self)
+    version = try fields.decode(Int.self, forKey: .version)
+    engine = try fields.decode(String.self, forKey: .engine)
+    duration = try fields.decode(Double.self, forKey: .duration)
+    original = try fields.decode(String.self, forKey: .original)
+    segments = try fields.decode([Chunk].self, forKey: .segments)
+    aligned = try fields.decodeIfPresent([Chunk].self, forKey: .aligned)
+    alignedText = try fields.decodeIfPresent(String.self, forKey: .alignedText)
+    history = try fields.decodeIfPresent([Revision].self, forKey: .history)
+    parentFile = try fields.decodeIfPresent(String.self, forKey: .parentFile)
+    versionName = try fields.decodeIfPresent(String.self, forKey: .versionName)
+    let legacy = try decoder.container(keyedBy: LegacyKey.self)
+    if legacy.contains(.normalization), try !legacy.decodeNil(forKey: .normalization),
+       versionName == nil || versionName == "Нормализованная" {
+      versionName = "Ранее обработанная"
+    }
+  }
 
   func revisedText() -> String {
     guard let history, !history.isEmpty else { return original }

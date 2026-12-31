@@ -115,9 +115,13 @@ globalThis.VoXcribeVideo = function (send, failed) {
           const {done,value}=await reader.read()
           if (done) break
           try {
+            const live=item.source
             if (current() && item.reader===reader && next.track.enabled && !next.track.muted &&
-                next.track.readyState==='live' && (!next.jitsi || read(()=>!next.jitsi.isMuted())) &&
-                (!next.valid || next.valid())) await encode(value,next)
+                next.track.readyState==='live' && (!live.jitsi || read(()=>!live.jitsi.isMuted())) &&
+                (!live.valid || live.valid())) {
+              item.lastFrame=performance.now()
+              await encode(value,next)
+            }
           } finally { value.close() }
         }
       } catch { if (next===item.source) error() }
@@ -130,12 +134,15 @@ globalThis.VoXcribeVideo = function (send, failed) {
       const wanted=new Map(sources.map(s=>[s.kind+':'+s.id,s]))
       for (const [key,item] of streams) {
         const generation=config.generations?.[item.info.kind]??0
-        if (!wanted.has(key) || item.info.generation!==generation) stop(key)
+        // Telemost can keep a live receiver long after frames stop arriving.
+        const stalled=item.source.splitOnGap && item.lastFrame!=null && performance.now()-item.lastFrame>2000
+        if (stalled || !wanted.has(key) || item.info.generation!==generation) stop(key)
       }
       for (const [key,s] of wanted) {
         const item=streams.get(key)
         if (!item) start(key,s,config)
         else if (item.track!==s.track) item.replace(s)
+        else if (s.splitOnGap) item.source=s
       }
     },
     close() { for (const key of streams.keys()) stop(key) }

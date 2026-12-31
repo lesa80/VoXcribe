@@ -30,7 +30,7 @@ struct ProjectAudio: View {
             let color = voiceColor(track: track.id, name: name, media: media)
             VStack(alignment: .leading, spacing: 7) {
               HStack {
-                Image(systemName: track.label.hasPrefix(MeetingLabel.prefix) ? "person.circle.fill" : "waveform")
+                Image(systemName: MeetingLabel.isParticipant(track.label) ? "person.circle.fill" : "waveform")
                   .font(.title3).foregroundStyle(color)
                 Text(name).font(.headline)
                 Spacer()

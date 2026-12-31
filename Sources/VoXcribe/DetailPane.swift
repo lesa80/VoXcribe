@@ -9,24 +9,21 @@ struct DetailPane: View {
   private var isAudio: Bool { files.editing != nil }
 
   private var movie: MovieEditor? { files.movieEditor?.url == file ? files.movieEditor : nil }
-  private enum Pane { case audio, video, chat, text, documents }
+  private enum Pane { case audio, video, chat, text }
 
   private func controls(_ file: URL, width: CGFloat, inline: Bool) -> some View {
     let complete = job.media?.url == file && job.phase == .complete
     let hasVideo = files.videoFor == file
     let hasTranscript = !files.versions(file).isEmpty
     let showChat = complete || hasTranscript
-    let showDocuments = (complete && job.resultURL != nil) || hasTranscript || !files.documents(file).isEmpty
     return HStack(spacing: 10) {
       if !inline { Spacer(minLength: 0) }
       Picker(
         "Редактор",
         selection: Binding(
-          get: { movie != nil ? .video : isAudio ? Pane.audio : (job.artifacts && showDocuments ? .documents : (complete && job.chat ? .chat : .text)) },
+          get: { movie != nil ? .video : isAudio ? Pane.audio : (complete && job.chat ? .chat : .text) },
           set: { pane in
             guard let clip, job.applyReply() else { return }
-            job.activeReview = nil
-            job.artifacts = pane == .documents
             if pane == .video {
               files.showMovie(file)
               return
@@ -38,7 +35,8 @@ struct DetailPane: View {
               if complete { job.chat = pane == .chat }
               job.revealJob()
             } else {
-              job.open(clip.id, existing: clip.done, asChat: pane == .chat, destination: pane == .documents ? .documents : .transcript, keepPlayback: true)
+              let current = files.originalPath.flatMap { files.versions(clip.id).contains($0) ? $0 : nil }
+              job.open(clip.id, existing: clip.done, asChat: pane == .chat, version: current, keepPlayback: true)
             }
           })
       ) {
@@ -46,9 +44,6 @@ struct DetailPane: View {
         if hasVideo { Text("Видео").tag(Pane.video) }
         if showChat { Text("Чат").tag(Pane.chat) }
         Text("Текст").tag(Pane.text)
-        if showDocuments {
-          Text("Документы").tag(Pane.documents)
-        }
       }.labelsHidden().pickerStyle(.segmented).controlSize(width < 960 ? .regular : .large)
         .fixedSize()
         .disabled(clip == nil || (job.locked && job.media?.url != file))
@@ -116,9 +111,9 @@ struct DetailPane: View {
             )
             .id(editor.id)
           } else {
-            if let clip, job.phase == .complete || job.artifacts {
+            if let clip, job.phase == .complete {
               ProjectPlayer(clip: clip, files: files, clock: files.playhead,
-                            showFollow: job.activeReview == nil && !job.artifacts)
+                            showFollow: true)
                 .padding(.vertical, 8)
               Divider()
             }
@@ -159,28 +154,19 @@ struct TranscriptView: View {
           maxWidth: .infinity, maxHeight: .infinity)
       }
       transcript
-    }.sheet(isPresented:Binding(get:{job.details != nil},set:{if !$0 { job.details = nil }})) {
-      VStack(alignment:.leading) {
-        ScrollView { if let origin = job.details { LanguageDetails(origin:origin) } }
-        Button("Готово") { job.details = nil }.keyboardShortcut(.cancelAction)
-      }.padding(20).workspaceDialog(minimumWidth: 430)
     }
   }
 
   @ViewBuilder private var transcript: some View {
     if let media = job.media {
-      if job.phase == .complete, let review = job.activeReview, review.draft.audio == media.url {
-        NormalizationPane(job:job,review:review,media:media,width:width).id(review.draft.id)
-      } else if (job.phase == .complete || job.phase == .ready) && job.artifacts {
-        LanguageDocuments(job:job,files:job.files,media:media).id(media.url)
-      } else if job.phase == .complete {
+      if job.phase == .complete {
         let clock = job.files.playhead
         let wide = width >= 895 && job.resultURL != nil
         let bounds = 250...max(250, min(480, width - 619))
         let inspector = bounds.fit(preferred, fallback: 276)
         HStack(spacing: 0) {
           VStack(alignment: .leading, spacing: 0) {
-            TranscriptActions(job: job, media: media, width: wide ? width - inspector - 37 : width, inspector: wide)
+            TranscriptActions(job: job, files: job.files, media: media, width: wide ? width - inspector - 37 : width, inspector: wide)
             transcriptText(media, clock)
           }
           if wide {
@@ -206,7 +192,7 @@ struct TranscriptView: View {
         VStack(spacing: 16) {
           Image(systemName: "waveform").font(.system(size: 38)).foregroundStyle(.teal).symbolEffect(
             .variableColor.iterative)
-          Text(job.progress < 0 ? "Подготовка Core ML" : "Распознаём речь").font(.title3.bold())
+          Text(job.progress < 0 ? "Подготовка модели" : "Распознаём речь").font(.title3.bold())
           ElapsedTime(time: job.processing).font(.title2.weight(.medium))
           if job.progress >= 0 {
             HStack {
@@ -286,7 +272,7 @@ struct TranscriptView: View {
             .help("⌥ + щелчок — слушать с этой фразы")
         }
         if job.reply == nil { FollowButton(focus: clock.focus) }
-      }.id(media.url).padding(.bottom, 12)
+      }.id(job.resultURL).padding(.bottom, 12)
     } else {
       ProgressView("Подготовка текста…").frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -298,24 +284,20 @@ private struct TranscriptInspector: View {
   @ObservedObject var files: Recordings
   let media: Media
   @AppStorage("chatEmphasis") private var emphasis = "Слово"
-  @ViewState private var drafts = [LanguageDraft]()
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
         Text("Версии текста").font(.title3.bold())
-        ForEach(files.versions(media.url).reversed(), id: \.self) { path in
+        ForEach(files.viewingVersions(for: media.url), id: \.self) { path in
           let selected = path == job.resultURL
           Button { job.selectVersion(path) } label: {
             HStack {
               Image(systemName: selected ? "checkmark.circle.fill" : "doc.text")
-              Text(path.deletingPathExtension().lastPathComponent).multilineTextAlignment(.leading)
+              Text(files.versionTitle(path, for: media.url)).multilineTextAlignment(.leading)
                 .lineLimit(2).truncationMode(.middle)
               Spacer()
             }.padding(10).background(Color.blue.opacity(selected ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 10))
-          }.buttonStyle(.plain).disabled(job.modified || job.reply != nil).help(path.path)
-        }
-        if let origin = job.languageOrigin {
-          Button("Как создана версия") { job.details = origin }.buttonStyle(.link)
+          }.buttonStyle(.plain).disabled(selected).help(path.path)
         }
         if job.chat {
           Picker("Подсветка", selection: $emphasis) {
@@ -324,12 +306,6 @@ private struct TranscriptInspector: View {
         }
         Divider()
         Text("Из этой версии").font(.headline)
-        Button { job.processText(media, normalize: false) } label: {
-          Label("Создать документ…", systemImage: "doc.badge.plus").frame(maxWidth: .infinity)
-        }.actionStyle(.blue)
-        Button { job.processText(media, normalize: true) } label: {
-          Label("Нормализовать…", systemImage: "sparkles").frame(maxWidth: .infinity)
-        }.actionStyle()
         if files.videoFor == media.url, let path = job.resultURL {
           Button {
             files.showMovie(media.url)
@@ -338,14 +314,10 @@ private struct TranscriptInspector: View {
             Label("Использовать в видео", systemImage: "video").frame(maxWidth: .infinity)
           }.actionStyle().disabled(job.modified || job.reply != nil)
         }
-        if !drafts.isEmpty { NormalizationShelf(job: job, drafts: drafts, media: media) }
         Divider()
         Button("Распознать заново…") { job.open(media.url) }
           .actionStyle().disabled(job.modified || job.reply != nil)
       }.padding(.vertical, 18).padding(.horizontal, 4)
-    }.task(id: [media.url.path, job.languageWork?.launch.id.uuidString ?? ""]) {
-      do { drafts = try LanguageDraft.list(media.url) }
-      catch { job.problem = error.localizedDescription }
     }
   }
 }

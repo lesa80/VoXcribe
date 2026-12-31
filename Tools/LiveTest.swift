@@ -37,6 +37,27 @@ import AVFoundation
       print(text)
       precondition(text.lowercased().contains("пятниц"))
     }
+    if SpeechModel.tiny.installed {
+      let tiny = LiveSpeech(folder: folder, model: .tiny, language: "ru", start: 0, binary: binary, economy: true)
+      var final = [LiveLine]()
+      var sawDraft = false
+      for t in [1.5, 2.5, duration, duration + 1] {
+        let snapshot = await withCheckedContinuation { continuation in
+          tiny.read(labels: [0: "Микрофон", 1: "Система"], meeting: false,
+                    until: t, flush: t > duration, partials: true) { continuation.resume(returning: $0) }
+        }
+        if let issue = snapshot.issue { throw Failure(issue) }
+        sawDraft = sawDraft || !snapshot.drafts.isEmpty
+        final += snapshot.added
+      }
+      precondition(sawDraft && Set(final.map(\.track)) == [0, 1])
+      precondition(final.allSatisfy { !$0.draft && $0.words?.isEmpty == false })
+      for track in [0, 1] {
+        let text = final.filter { $0.track == track }.map(\.text).joined(separator: " ")
+        precondition(text.lowercased().contains("пятниц"))
+      }
+      print("PASS TinyASR parallel tracks, drafts, commits and timestamps")
+    }
     // A new track may start long after the meeting. It must not replay the silent hour.
     let late = folder.appendingPathComponent("3.pcm")
     let start = 3600.0
@@ -54,7 +75,7 @@ import AVFoundation
     print("PASS sparse late participant")
     let saved = try Data(contentsOf: folder.appendingPathComponent(LiveSpeech.journal))
     let lines = try saved.split(separator: 10).map { try JSONDecoder().decode(LiveLine.self, from: Data($0)) }
-    precondition(Set(lines.map(\.track)) == [0, 2] && lines.allSatisfy { !$0.draft })
+    precondition(Set(lines.map(\.track)) == (SpeechModel.tiny.installed ? [0, 1, 2] : [0, 2]) && lines.allSatisfy { !$0.draft })
     print("PASS live GigaAM, partial replacement, silence, flush, separate tracks and journal")
   }
 }

@@ -13,6 +13,7 @@ enum LiveWidgetMode: String { case closed, chat, captions }
   private(set) var meeting = false
   private(set) var model = SpeechModel.giga
   private var language = "ru"
+  private var economy = false
   private var clock = 0.0
   private var labels = [Int: String]()
   private var engine: LiveSpeech?
@@ -29,10 +30,9 @@ enum LiveWidgetMode: String { case closed, chat, captions }
     self.binary = binary
   }
 
-  func begin(_ folder: URL, meeting: Bool, automatic: Bool, language: String) {
+  func begin(_ folder: URL, meeting: Bool, automatic: Bool) {
     self.folder = folder
     self.meeting = meeting
-    self.language = language
     labels = meeting ? [:] : [0: "Микрофон", 1: "Система"]
     clock = 0
     lines = []
@@ -46,6 +46,8 @@ enum LiveWidgetMode: String { case closed, chat, captions }
     let key = meeting ? "liveMeeting" : automatic ? "liveAuto" : "liveManual"
     let choice = defaults.string(forKey: "liveModel").flatMap(SpeechModel.init(rawValue:))
     model = choice ?? .giga
+    self.language = model.recognitionLanguage()
+    economy = defaults.bool(forKey: "tinyEconomy")
     if defaults.object(forKey: key) as? Bool ?? !automatic { enable(true) }
   }
 
@@ -58,7 +60,7 @@ enum LiveWidgetMode: String { case closed, chat, captions }
         issue = "Установите \(model.title) в настройках расшифровки."
         return
       }
-      engine = LiveSpeech(folder: folder, model: model, language: language, start: clock, binary: binary)
+      engine = LiveSpeech(folder: folder, model: model, language: language, start: clock, binary: binary, economy: economy)
       nextRead = 0
       used = true
     } else {
@@ -132,18 +134,16 @@ enum LiveWidgetMode: String { case closed, chat, captions }
 
   func discard(_ folder: URL) { completed[folder] = nil }
 
-  func attach(_ folder: URL, to file: URL, recordings: Recordings) async throws -> Bool {
+  func finishText(_ folder: URL, _ file: URL) async throws -> (used: Bool, track: Int?, archive: TranscriptArchive?) {
     let info = completed.removeValue(forKey: folder)
     await info?.task?.value
     let journal = folder.appendingPathComponent(LiveSpeech.journal)
     let exists = FileManager.default.fileExists(atPath: journal.path)
-    guard exists || info?.personal == true else { return info?.used == true }
+    guard exists || info?.personal == true else { return (info?.used == true,nil,nil) }
     let media = try await Media(file)
-    if info?.personal == true, let mic = media.tracks.first(where: { $0.chatRole == .microphone }) {
-      recordings.setPersonalMicrophone(true, track: mic.id, in: media)
-    }
-    guard exists else { return info?.used == true }
-    let participants = media.tracks.filter { $0.label.hasPrefix(MeetingLabel.prefix) }
+    let mic = info?.personal == true ? media.tracks.first { $0.chatRole == .microphone }?.id : nil
+    guard exists else { return (info?.used == true,mic,nil) }
+    let participants = media.tracks.filter { MeetingLabel.isParticipant($0.label) }
     let data = try Data(contentsOf: journal)
     let chunks = data.split(separator: 10).compactMap { bytes -> Chunk? in
       guard let line = try? JSONDecoder().decode(LiveLine.self, from: Data(bytes)),
@@ -153,15 +153,12 @@ enum LiveWidgetMode: String { case closed, chat, captions }
         : media.tracks.first { $0.label == line.name }
       guard let track else { return nil }
       return Chunk(time: line.start, end: min(media.duration, line.end), track: track.id,
-                   label: media.label(for: track), text: line.text)
+                   label: media.label(for: track), text: line.text, words: line.words)
     }.sorted { $0.time < $1.time }
     guard !chunks.isEmpty else { throw Failure("Не удалось прочитать реплики записи.") }
     var archive = TranscriptArchive(engine: info?.model.rawValue ?? "live", duration: media.duration, segments: chunks)
     archive.versionName = "Во время записи"
-    let path = Transcription.textPath(for: file)
-    try archive.save(archive.original, to: path)
-    recordings.noteText(path, for: file, paired: true)
-    return true
+    return (true,mic,archive)
   }
 }
 
@@ -174,22 +171,32 @@ extension Session {
   }
 
   func startLive(_ folder: URL, meeting: Bool = false, automatic: Bool = false) {
-    live.begin(folder, meeting: meeting, automatic: automatic, language: transcription.language)
+    live.begin(folder, meeting: meeting, automatic: automatic)
     if live.running && UserDefaults.standard.bool(forKey: "liveOpen") {
       recorderWidgetEnabled = true
       liveWidget = .chat
     }
   }
 
-  func attachLive(_ folder: URL, to file: URL) async {
+  func finishProject(_ stage: ProjectStage, file: URL, recovery: URL, follow: Bool) async throws {
+    var project = try await stage.describe(file)
+    var liveError: Error?
+    var used = false
     do {
-      let used = try await live.attach(folder, to: file, recordings: recordings)
-      let refine = UserDefaults.standard.object(forKey: "liveRefine") as? Bool ?? true
-      transcription.enqueueSaved(file, refine: used ? refine : nil)
-      try? FileManager.default.removeItem(at: folder)
-    } catch {
-      problem = "Запись сохранена. Не удалось сохранить живую транскрипцию. " + error.localizedDescription
-      transcription.enqueueSaved(file)
-    }
+      let result = try await live.finishText(recovery, file)
+      if let mic = result.track { project.info.personal.insert(mic) }
+      if let archive = result.archive {
+        let url = try project.directory("Transcripts").appendingPathComponent("Live.txt")
+        try archive.save(archive.original, to: url)
+        try project.register(url, paired: true, archive: archive)
+      }
+      used = result.used
+    } catch { liveError = error }
+    let saved = try stage.publish(project)
+    recordings.register(saved, select: follow)
+    let refine = UserDefaults.standard.object(forKey: "liveRefine") as? Bool ?? true
+    transcription.enqueueSaved(saved.audio, refine: used ? refine : nil)
+    if let liveError { problem = "Проект сохранён. Не удалось сохранить живую транскрипцию. " + liveError.localizedDescription }
+    else { try? FileManager.default.removeItem(at: recovery) }
   }
 }

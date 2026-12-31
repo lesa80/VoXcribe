@@ -93,10 +93,7 @@ struct ModelAsset: Decodable, Sendable {
     return (try? JSONDecoder().decode([ModelAsset].self, from: data)) ?? []
   }()
   static func list(_ model: SpeechModel) -> [ModelAsset] {
-    let prefix = (model == .turbo ? "Whisper" : model.directory) + "/"
-    return catalog.filter {
-      $0.path.hasPrefix(prefix) || (model.isWhisper && $0.repo == "openai/whisper-large-v3")
-    }
+    catalog.filter { $0.path.hasPrefix(model.directory + "/") }
   }
 
   func verify(at url: URL) throws {
@@ -190,12 +187,12 @@ enum ModelStore {
         throw Failure("Проверьте папку модели.")
       }
     }
-    if updating && model == .giga && model.isComplete(in: folder),
+    if updating && (model == .giga || model == .tiny) && model.isComplete(in: folder),
       (try? String(contentsOf: folder.appendingPathComponent(receipt), encoding: .utf8)) == version
     {
       return .current
     }
-    // Reuse verified local files, including Large v3 weights from earlier installations.
+    // Reuse verified local files from earlier installations.
     var missing = [ModelAsset]()
     var verified = [ModelAsset]()
     for file in files {
@@ -232,6 +229,18 @@ enum ModelStore {
       progress(completed)
     }
     stage(.preparing)
+    if model == .tiny {
+      // Only unpack the two pinned and SHA-256 verified archives in the staging folder.
+      for file in files {
+        try Task.checkCancellation()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
+        process.arguments = ["-d", temp.appendingPathComponent(file.relative).path]
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw Failure("Не удалось распаковать TinyASR.") }
+      }
+    }
     if model == .giga {
       for name in model.components {
         try Task.checkCancellation()

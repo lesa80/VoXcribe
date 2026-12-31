@@ -210,7 +210,10 @@ struct Export {
     let fm = FileManager.default
     var labels = sourceLabels
     let speaking = labels.indices.filter { labels[$0] != MeetingLabel.backup }
-    if makeMix { labels.insert(meeting ? MeetingLabel.mix : "Микс", at: 0) }
+    if makeMix {
+      let mix = labels.contains { $0.hasPrefix(MeetingLabel.telemost) } ? MeetingLabel.telemostMix : MeetingLabel.mix
+      labels.insert(meeting ? mix : "Микс", at: 0)
+    }
     let dest = try destination.resolve()
     try Self.checkSpace(
       dest.deletingLastPathComponent(),

@@ -22,7 +22,6 @@ enum MediaImport {
   struct Progress {
     let seconds: Double
     let duration: Double?
-    let video: Bool
   }
 
   struct Stream: Identifiable {
@@ -39,12 +38,10 @@ enum MediaImport {
     let native: Bool
     let bin: URL?
     var selected: Set<Int>
-    var copyOriginal = false
     var tracks: [Stream] { streams.filter { selected.contains($0.id) } }
     var audio: Int { tracks.filter { !$0.video }.count }
     var video: Int { tracks.filter(\.video).count }
     var original: Bool { native && tracks.count == streams.count }
-    var needsFolder: Bool { !original || copyOriginal }
     var format: String {
       original ? source.id.pathExtension.uppercased() : video > 0 ? "MP4" : "M4A"
     }
@@ -125,7 +122,7 @@ enum MediaImport {
         }
       }
     }
-    // Direct import remains available without the external tools.
+    // Compatible media can be copied without the external tools.
     guard let native else {
       if bin == nil { throw Failure("Установите FFmpeg и ffprobe (brew install ffmpeg) и повторите импорт.") }
       throw Failure("Не удалось прочитать дорожки. Проверьте формат и целостность записи.")
@@ -160,11 +157,10 @@ enum MediaImport {
     try plan.source.validate()
     guard !plan.tracks.isEmpty else { throw Failure("Выберите хотя бы одну дорожку.") }
     let source = plan.source.id
-    if !plan.needsFolder { return source }
     let fm = FileManager.default
     let ext = plan.format.lowercased()
     try RecordingFolder.prepare(folder)
-    try Export.checkSpace(folder, bytes: 0)
+    try Export.checkSpace(folder, bytes: plan.original ? Int64(plan.source.size) : 0)
     let staging = folder.appendingPathComponent(".vox-import-\(UUID().uuidString)", isDirectory: true)
     try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? fm.removeItem(at: staging) }
@@ -204,11 +200,11 @@ enum MediaImport {
     }
     if plan.audio > 0 { arguments += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"] }
     arguments += ["-movflags", "+faststart", temp.path]
-    await progress(Progress(seconds: 0, duration: plan.duration, video: video))
+    await progress(Progress(seconds: 0, duration: plan.duration))
     let success = try await run(bin.appendingPathComponent("ffmpeg"), arguments) { line in
       let prefix = "out_time_us="
       guard line.hasPrefix(prefix), let us = Int64(line.dropFirst(prefix.count)) else { return }
-      await progress(Progress(seconds: max(0, Double(us) / 1_000_000), duration: plan.duration, video: video))
+      await progress(Progress(seconds: max(0, Double(us) / 1_000_000), duration: plan.duration))
     }
     guard success else {
       try Export.checkSpace(temp.deletingLastPathComponent(), bytes: 0)

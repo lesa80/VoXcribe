@@ -5,7 +5,7 @@ func voiceColor(track: Int?, name: String, media: Media) -> Color {
   if media.chatRole(for: track) != .other { return .blue }
   if label == "Система" { return .purple }
   if label == MeetingLabel.backup { return .brown }
-  if label == MeetingLabel.mix || label == "Микс" { return .gray }
+  if MeetingLabel.isMix(label) { return .gray }
   let index = track ?? label.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
   return Color(hue: (0.47 + Double(max(0, index)) * 0.618034).truncatingRemainder(dividingBy: 1),
                saturation: 0.78, brightness: 0.82)
@@ -94,7 +94,7 @@ struct VoiceBadge: View {
     return nil
   }
   private var summary: String {
-    if voice.name == MeetingLabel.mix || voice.name == "Микс" { return "Общий звук" }
+    if MeetingLabel.isMix(voice.name) { return "Общий звук" }
     if voice.name == MeetingLabel.backup { return "Резерв" }
     return "Реплик · \(voice.turns.count)" + (voice.seconds > 0 ? "  ·  " + durationText(voice.seconds) : "")
   }
@@ -104,7 +104,7 @@ struct VoiceBadge: View {
     let showControls = navigable && (hovering || voiceOver)
     let shape = RoundedRectangle(cornerRadius: 12)
     HStack(spacing: 6) {
-      if let track, media.tracks.indices.contains(track), media.tracks[track].label.hasPrefix(MeetingLabel.prefix) {
+      if let track, media.tracks.indices.contains(track), MeetingLabel.isParticipant(media.tracks[track].label) {
         Text(String(voice.name.split(separator: " ").prefix(2).compactMap(\.first)).uppercased())
           .font(.caption.bold()).foregroundStyle(color).frame(width: 32, height: 32)
           .background(color.opacity(0.14), in: Circle())

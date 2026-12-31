@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 
 struct JitsiSite: Equatable {
+  static let telemost = JitsiSite(name: "Яндекс Телемост", host: "telemost.yandex.ru")
   static let product = "Jitsi Meet"
   var name = ""
   var host = ""
@@ -32,6 +33,9 @@ struct JitsiSite: Equatable {
     let inner =
       embeddedHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       ? outer : try domain(embeddedHost)
+    guard outer != Self.telemost.host, inner != Self.telemost.host else {
+      throw Failure("Для этого адреса подключите Яндекс Телемост отдельно.")
+    }
     return JitsiSite(name: label, host: outer, embeddedHost: inner == outer ? "" : inner)
   }
 }
@@ -77,6 +81,10 @@ enum ConnectInstaller {
       host: host(outer), embeddedHost: host(inner))
     return (try? site.validated()) ?? JitsiSite()
   }
+  static let telemostPattern = "https://telemost.yandex.ru/*"
+  static var hasTelemost: Bool {
+    (installedManifest?["host_permissions"] as? [String])?.contains(telemostPattern) == true
+  }
   static var installedVersion: String? { installedManifest?["version"] as? String }
 
   // Only upgrade a configured installation. Do not create a profile, enable monitoring,
@@ -90,8 +98,9 @@ enum ConnectInstaller {
       [from, to].allSatisfy({ $0.range(of: #"^[0-9]+(\.[0-9]+){0,3}$"#, options: .regularExpression) != nil })
     else { throw Failure("Не удалось проверить версию VoXcribe Connect.") }
     guard from.compare(to, options: .numeric) == .orderedAscending else { return false }
-    let saved = try site.validated()
-    let domains = Set([saved.host, saved.server].map { "https://\($0)/*" })
+    let saved = site
+    var domains = Set([saved.host, saved.server].filter { !$0.isEmpty }.map { "https://\($0)/*" })
+    if hasTelemost { domains.insert(telemostPattern) }
     guard let key = incoming["key"] as? String, current["key"] as? String == key,
       let previous = current["permissions"] as? [String],
       let requested = incoming["permissions"] as? [String],
@@ -102,8 +111,9 @@ enum ConnectInstaller {
     return true
   }
 
-  static func install(site input: JitsiSite) throws {
-    let site = try input.validated()
+  static func install(site input: JitsiSite, telemost: Bool = hasTelemost) throws {
+    let onlyTelemost = telemost && input.host.isEmpty
+    let site = onlyTelemost ? JitsiSite.telemost : try input.validated()
     let fm = FileManager.default
     guard let bundled = Bundle.main.resourceURL?.appending(path: "VoXcribe Connect"),
       fm.isExecutableFile(atPath: helper.path),
@@ -122,12 +132,24 @@ enum ConnectInstaller {
     else { throw Failure("Не удалось прочитать манифест расширения.") }
     let page = "https://\(site.host)/*"
     let server = "https://\(site.server)/*"
-    manifest["host_permissions"] = page == server ? [page] : [page, server]
+    var hosts = page == server ? [page] : [page, server]
+    if telemost && !onlyTelemost { hosts.append(telemostPattern) }
+    manifest["host_permissions"] = hosts
     for key in ["content_scripts", "web_accessible_resources"] {
       guard var entries = manifest[key] as? [[String: Any]], !entries.isEmpty else {
-        throw Failure("Не удалось настроить доступ к Jitsi Meet.")
+        throw Failure("Не удалось настроить доступ к сайту встречи.")
       }
       for i in entries.indices { entries[i]["matches"] = [server] }
+      if telemost {
+        var extra = entries
+        for i in extra.indices {
+          extra[i]["matches"] = [telemostPattern]
+          if extra[i]["world"] as? String == "MAIN" {
+            extra[i]["js"] = ["video.js", "telemost.js", "adapter.js"]
+          }
+        }
+        entries = onlyTelemost ? extra : entries + extra
+      }
       manifest[key] = entries
     }
     try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .sortedKeys])

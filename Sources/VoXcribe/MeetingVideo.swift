@@ -6,8 +6,8 @@ struct VideoOptions: Codable {
   var quality = 0
   var fps = 15
 
-  static func restored() -> Self {
-    guard let data = UserDefaults.standard.data(forKey: "jitsiVideo"),
+  static func restored(key: String = "jitsiVideo") -> Self {
+    guard let data = UserDefaults.standard.data(forKey: key),
       let value = try? JSONDecoder().decode(Self.self, from: data),
       [0, 720, 1080].contains(value.quality), [5, 15, 30].contains(value.fps)
     else { return Self() }

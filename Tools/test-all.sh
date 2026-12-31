@@ -16,6 +16,7 @@ bash Tools/test-models.sh
 models="$HOME/Library/Application Support/VoXcribe/Models"
 if [[ -d "$models/GigaAM" && -d "$models/VAD" ]]; then
   bash Tools/test-auto.sh
+  bash Tools/test-live.sh "$VOXCRIBE_DIST/VoXcribe.app/Contents/MacOS/VoXcribe"
 else
   echo "Пропущена проверка автозаписи. Нужны GigaAM-v4 и Silero VAD."
 fi

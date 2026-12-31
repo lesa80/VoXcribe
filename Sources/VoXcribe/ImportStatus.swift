@@ -27,7 +27,7 @@ struct ImportStatus: View {
     let plan = job.plans[job.index]
     let source = plan.source.id
     let progress = job.progress
-    let title = plan.original ? (plan.copyOriginal ? "Копируем файл" : "Добавляем файл") : "Конвертация в " + plan.format
+    let title = plan.original ? "Копируем в проект" : "Конвертация в " + plan.format
     HStack(spacing: 14) {
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 6) {
@@ -49,6 +49,6 @@ struct ImportStatus: View {
       Button("Отменить") { job.cancel() }.actionStyle().fixedSize().disabled(job.cancelling)
     }.padding(.horizontal, 18).padding(.vertical, 12)
       .background(Color.accentColor.opacity(0.08))
-      .help("Конвертированные копии сохраняются в \(job.folder.path). Исходные файлы остаются на месте.")
+      .help("Импортированные файлы сохраняются в \(job.folder.path). Исходные файлы остаются на месте.")
   }
 }

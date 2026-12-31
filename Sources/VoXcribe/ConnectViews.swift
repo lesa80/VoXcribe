@@ -33,7 +33,7 @@ struct ConnectSettings: View {
         }
         if meeting.options.available {
           Divider()
-          if meeting.editingSite || !meeting.prepared {
+          if meeting.editingSite || meeting.site.host.isEmpty {
             profileEditor.disabled(meeting.recording)
           } else {
             HStack(spacing: 12) {
@@ -56,14 +56,29 @@ struct ConnectSettings: View {
                 .disabled(meeting.recording)
             }
           }
-          if meeting.prepared {
-            Divider()
-            extensionRow
-          }
         }
       }.padding(16).settingsPanel()
 
-      if meeting.options.available {
+      VStack(alignment: .leading, spacing: 10) {
+        HStack {
+          Label(JitsiSite.telemost.title, systemImage: "video.circle.fill").font(.title3.bold())
+          Spacer()
+          if meeting.telemostAvailable {
+            Toggle("Мониторинг", isOn: $meeting.followsTelemost).disabled(meeting.recording)
+          } else {
+            Button("Подключить…") { meeting.install(addTelemost: true) }
+              .actionStyle(.accentColor).disabled(meeting.recording || meeting.editingSite)
+          }
+        }
+        Text(meeting.telemostAvailable
+          ? "После подключения нажмите ⟳ на карточке VoXcribe Connect в Chrome и обновите вкладку встречи."
+          : "Добавит расширению Chrome доступ к telemost.yandex.ru.")
+        Text("Голоса можно подписать в текущей записи. Сохраняются только полученные камеры и демонстрации. Для полной раскладки выберите «Вся вкладка конференции».")
+        if !meeting.prepared && !meeting.message.isEmpty { Text(meeting.message).foregroundStyle(.orange) }
+      }.foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(16).settingsPanel()
+
+      if meeting.prepared { extensionRow.padding(16).settingsPanel() }
+      if meeting.anyAvailable {
         if meeting.recording {
           Label("Параметры записи можно изменить после завершения встречи.", systemImage: "lock")
             .foregroundStyle(.secondary)
@@ -79,7 +94,7 @@ struct ConnectSettings: View {
         }
         videoSettings
         Label(
-          "Предупредите участников о записи. У других участников индикатор записи Jitsi Meet не появится.",
+          "Предупредите участников о записи. У других участников индикатор записи VoXcribe не появится.",
           systemImage: "info.circle"
         ).font(.body).foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
@@ -217,7 +232,7 @@ struct ConnectSettings: View {
           ForEach([5, 15, 30], id: \.self) { Text("\($0) к/с").tag($0) }
         }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 256, alignment: .trailing)
       }
-      Text("Выберите источники в меню «Видео» на панели Jitsi Meet. Каждый поток сохраняется отдельным MP4 рядом с аудиозаписью. Разрешение и частота ограничены исходным потоком.")
+      Text("Выберите источники в меню «Видео» под названием сервиса. Каждый поток сохраняется отдельным MP4 рядом с аудиозаписью. Разрешение и частота ограничены исходным потоком.")
         .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if meeting.needsVideoUpdate {
         Label("Обновите VoXcribe Connect в настройках интеграции и перезагрузите расширение в Chrome.",
@@ -230,14 +245,14 @@ struct ConnectSettings: View {
     VStack(alignment: .leading, spacing: 10) {
       Label("Встреча", systemImage: "video").font(.headline)
       Divider()
-      if meeting.ignoringJitsi {
-        Label("Включите Jitsi Meet в блоке «Мониторинг встреч».", systemImage: "video.slash.fill")
+      if !meeting.monitorsJitsi && !meeting.monitorsTelemost {
+        Label("Включите нужный сервис в блоке «Мониторинг встреч».", systemImage: "video.slash.fill")
           .font(.body).foregroundStyle(.secondary)
       }
       SettingSwitch(title: "Открывать VoXcribe при входе во встречу", isOn: $meeting.options.launch)
-        .disabled(meeting.ignoringJitsi)
+        .disabled(!meeting.monitorsJitsi && !meeting.monitorsTelemost)
       SettingSwitch(title: "Показывать дорожки при подключении", isOn: $meeting.options.monitor)
-        .disabled(meeting.ignoringJitsi)
+        .disabled(!meeting.monitorsJitsi && !meeting.monitorsTelemost)
       HStack {
         Text("Ждать восстановления связи")
         Spacer(minLength: 0)
@@ -246,7 +261,7 @@ struct ConnectSettings: View {
         }.labelsHidden().fixedSize()
       }.frame(minHeight: 28)
       Text(
-        "В блоке «Источники» включите «Авто» рядом с Jitsi Meet, чтобы записывать встречи при входе. Автозапись по речи на время встречи приостанавливается."
+        "В блоке «Источники» включите «Авто» рядом с нужным сервисом, чтобы записывать встречи при входе. Автозапись по речи на время встречи приостанавливается."
       )
       .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }.padding(16).frame(
@@ -259,7 +274,7 @@ struct ConnectSettings: View {
       Label("Аудиодорожки", systemImage: "waveform").font(.headline)
       Divider()
       Group {
-        SettingSwitch(title: "Мой голос из Jitsi Meet", isOn: $meeting.options.own)
+        SettingSwitch(title: "Мой голос из встречи", isOn: $meeting.options.own)
         SettingSwitch(title: "Системный звук отдельно", isOn: $meeting.options.backup)
         SettingSwitch(title: "Общий микс голосов", isOn: $meeting.options.mix)
       }.disabled(meeting.recording)
@@ -282,23 +297,35 @@ struct MeetingMonitor: Identifiable {
   let recording: Bool
 
   @MainActor static func configured(_ meeting: Conference) -> [Self] {
-    guard meeting.options.available else { return [] }
-    return [Self(id: "jitsi", title: meeting.site.title,
-                 enabled: Binding(get: { meeting.followsJitsi }, set: { meeting.followsJitsi = $0 }),
-                 automatic: Binding(get: { meeting.options.automatic }, set: { meeting.setAuto($0) }),
-                 online: meeting.online || meeting.connected,
-                 canSetAuto: meeting.prepared || meeting.options.automatic, recording: meeting.recording)]
+    var result = [Self]()
+    if meeting.options.available {
+      result.append(Self(id: "jitsi", title: meeting.site.title,
+        enabled: Binding(get: { meeting.followsJitsi }, set: { meeting.followsJitsi = $0 }),
+        automatic: Binding(get: { meeting.options.automatic }, set: { meeting.options.automatic = $0 }),
+        online: meeting.online && !meeting.site.host.isEmpty,
+        canSetAuto: !meeting.site.host.isEmpty || meeting.options.automatic, recording: meeting.recording))
+    }
+    if meeting.telemostAvailable {
+      result.append(Self(id: "telemost", title: JitsiSite.telemost.title,
+        enabled: Binding(get: { meeting.followsTelemost }, set: { meeting.followsTelemost = $0 }),
+        automatic: Binding(get: { meeting.telemostAuto }, set: { meeting.telemostAuto = $0 }),
+        online: meeting.online, canSetAuto: true, recording: meeting.recording))
+    }
+    return result
   }
 }
 
-struct MeetingControls: View {
+private struct MeetingVideoMenu: View {
   @ObservedObject var meeting: Conference
   @ObservedObject var state: Session
-  let compact: Bool
+  let telemost: Bool
+  @Binding var sources: Set<VideoSource>
+  @ViewState private var choosingVideo = false
+  private var recording: Bool { meeting.recording && meeting.isTelemost == telemost }
 
   @ViewBuilder private func videoStatus(_ source: VideoSource) -> some View {
     let count = meeting.videoCounts[source] ?? 0
-    if !meeting.video.sources.contains(source) {
+    if !sources.contains(source) {
       Text("Выключено").foregroundStyle(.secondary)
     } else if state.phase == .paused {
       Text("На паузе").foregroundStyle(.secondary)
@@ -316,10 +343,10 @@ struct MeetingControls: View {
     }
   }
 
-  private var videoMenu: some View {
-    let choices = meeting.video.sources
-    let needsTab = meeting.recording && state.phase == .recording && choices.contains(.tab) && !meeting.tabLive
-    return Button { meeting.choosingVideo.toggle() } label: {
+  var body: some View {
+    let choices = sources
+    let needsTab = recording && state.phase == .recording && choices.contains(.tab) && !meeting.tabLive
+    return Button { choosingVideo.toggle() } label: {
       HStack(spacing: 5) {
         Image(systemName: choices.isEmpty ? "video" : "video.fill")
         Text(choices.isEmpty ? "Видео" : "Видео · \(choices.count)")
@@ -329,7 +356,7 @@ struct MeetingControls: View {
         .padding(.horizontal, 9).frame(height: 24)
         .background(.primary.opacity(0.06), in: Capsule())
     }.buttonStyle(.plain).help("Выбрать видеопотоки встречи")
-      .workspacePopover(isPresented: $meeting.choosingVideo) {
+      .workspacePopover(isPresented: $choosingVideo) {
         VStack(alignment: .leading, spacing: 8) {
           HStack {
             Text("Видеопотоки").font(.headline)
@@ -338,21 +365,21 @@ struct MeetingControls: View {
               .font(.callout).foregroundStyle(.secondary)
           }
           Divider()
-          ForEach(VideoSource.allCases, id: \.self) { source in
+          ForEach(VideoSource.allCases.filter { !telemost || $0 != .speaker }, id: \.self) { source in
             HStack(spacing: 10) {
               VStack(alignment: .leading, spacing: 2) {
                 Text(source.title)
-                if meeting.recording { videoStatus(source).font(.caption) }
+                if recording { videoStatus(source).font(.caption) }
               }
               Spacer(minLength: 0)
               Toggle(source.title, isOn: Binding(
-                get: { meeting.video.sources.contains(source) },
+                get: { sources.contains(source) },
                 set: { enabled in
-                  if enabled { meeting.video.sources.insert(source) }
-                  else { meeting.video.sources.remove(source) }
+                  if enabled { sources.insert(source) }
+                  else { sources.remove(source) }
                 }
               )).labelsHidden().toggleStyle(RecorderSwitch(tint: .blue))
-                .disabled(meeting.recording && meeting.needsVideoUpdate)
+                .disabled(recording && meeting.needsVideoUpdate)
             }.frame(minHeight: 28)
           }
           Divider()
@@ -364,12 +391,19 @@ struct MeetingControls: View {
               needsTab ? "Подключаем видео вкладки…" :
               "Захват вкладки можно включить и во время записи. Если Chrome запросит доступ, нажмите значок VoXcribe Connect на вкладке встречи.")
           } else {
-            Text(meeting.recording ? "Звук продолжит записываться. При повторном включении начнётся новый видеофрагмент." :
+            Text(recording ? "Звук продолжит записываться. При повторном включении начнётся новый видеофрагмент." :
               "Для каждого потока появится отдельный MP4 рядом с аудио. Предупредите участников о записи.")
           }
         }.font(.callout).frame(width: 298).fixedSize(horizontal: false, vertical: true).padding(16)
       }
   }
+
+}
+
+struct MeetingControls: View {
+  @ObservedObject var meeting: Conference
+  @ObservedObject var state: Session
+  let compact: Bool
 
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
@@ -391,9 +425,12 @@ struct MeetingControls: View {
           if monitor.enabled.wrappedValue {
             Divider()
             HStack(spacing: 6) {
-              connection
-              if monitor.online || monitor.recording {
-                videoMenu.fixedSize()
+              let telemost = monitor.id == "telemost"
+              connection(monitor, active: telemost == meeting.isTelemost)
+              if monitor.online || (monitor.recording && telemost == meeting.isTelemost) {
+                MeetingVideoMenu(meeting: meeting, state: state, telemost: telemost,
+                  sources: telemost ? $meeting.telemostSources : $meeting.video.sources)
+                  .fixedSize().disabled(meeting.recording && telemost != meeting.isTelemost)
               } else {
                 Button("Проверить") { meeting.settings() }.buttonStyle(.link).fixedSize()
               }
@@ -404,34 +441,35 @@ struct MeetingControls: View {
     }
   }
 
-  private var connection: some View {
-    Button {
-      if meeting.connected && state.meetingContext {
+  private func connection(_ monitor: MeetingMonitor, active: Bool) -> some View {
+    let status = meeting.connected && !active ? "Идёт другая встреча" :
+      monitor.id == "jitsi" && meeting.site.host.isEmpty ? "Настроить сайт" : meeting.status
+    return Button {
+      if active && meeting.connected && state.meetingContext {
         meeting.showStreams()
         meeting.showMain?()
       }
       else { meeting.settings() }
     } label: {
       HStack(spacing: 9) {
-        Image(systemName: meeting.ignoringJitsi ? "video.slash.fill" : "person.2.fill")
+        Image(systemName: "person.2.fill")
           .frame(width: 20)
-          .foregroundStyle(meeting.ignoringJitsi ? Color.secondary :
-            meeting.connected ? .green : meeting.online ? .accentColor : .secondary)
+          .foregroundStyle(active && meeting.connected ? Color.green : monitor.online ? .accentColor : .secondary)
           .accessibilityHidden(true)
         VStack(alignment: .leading, spacing: 2) {
           Group {
-            if meeting.recording && !meeting.tabLive && !meeting.tabProblem.isEmpty {
+            if active && meeting.recording && !meeting.tabLive && !meeting.tabProblem.isEmpty {
               Label("Проверьте захват вкладки", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange).help(meeting.tabProblem)
             } else {
-              Text(meeting.status).foregroundStyle(.secondary)
+              Text(status).foregroundStyle(.secondary)
             }
           }
           .font(.caption).lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-    }.buttonStyle(.plain).help(meeting.site.title + " · " + meeting.status)
+    }.buttonStyle(.plain).help(monitor.title + " · " + status)
   }
 }
 
@@ -467,7 +505,7 @@ struct LiveTracksPane: View {
             meeting.settings()
           } label: {
             Image(systemName: "gearshape")
-          }.actionStyle(icon: true).help("Настройки Jitsi Meet").accessibilityLabel("Настройки Jitsi Meet")
+          }.actionStyle(icon: true).help("Настройки встреч").accessibilityLabel("Настройки встреч")
         }
       }.frame(height: 80)
       Divider()
@@ -507,11 +545,11 @@ struct LiveTracksPane: View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 18) {
         if isMeeting {
-          if meeting.recording && !meeting.video.sources.isEmpty {
+          if meeting.recording && !meeting.activeVideo.sources.isEmpty {
             Label("Видеопотоков в записи — \(meeting.videoCount)", systemImage: "video.fill").font(.headline)
             if meeting.needsVideoUpdate {
               Text("Для видеозаписи обновите VoXcribe Connect.").foregroundStyle(.orange)
-            } else if meeting.video.sources.contains(.tab) && !paused {
+            } else if meeting.activeVideo.sources.contains(.tab) && !paused {
               if meeting.tabLive {
                 Label("Вкладка записывается · \(meeting.tabSize)", systemImage: "checkmark.circle.fill")
                   .foregroundStyle(.green)
@@ -545,7 +583,7 @@ struct LiveTracksPane: View {
     if meeting.lost {
       Text(
         meeting.backupLive
-          ? "Именные дорожки прерваны. Резерв продолжает записываться."
+          ? "Дорожки встречи прерваны. Резерв продолжает записываться."
           : "Связь с расширением потеряна."
       ).foregroundStyle(.orange)
     }
@@ -554,9 +592,13 @@ struct LiveTracksPane: View {
     if !meeting.connected && !meeting.recording {
       ContentUnavailableView(
         "Ожидание встречи", systemImage: "person.2",
-        description: Text("Откройте \(meeting.site.host) в Chrome с расширением VoXcribe Connect."))
+        description: Text("Откройте встречу в Chrome с расширением VoXcribe Connect."))
     } else {
-      ForEach(Array(meeting.people.enumerated()), id: \.element.id) { index, p in
+      if meeting.isTelemost {
+        Text("Чтобы подписать голос, раскройте дорожку. При смене говорящего проверьте имя.")
+          .font(.callout).foregroundStyle(.secondary)
+      }
+      ForEach(Array(meeting.people.filter { !meeting.isTelemost || $0.local || $0.role == "voice" }.enumerated()), id: \.element.id) { index, p in
         if !p.local || meeting.options.own {
           participant(p, index: index)
             .background(LiveTrackHighlight(live: state.live, track: meeting.slots[p.id]))
@@ -564,7 +606,7 @@ struct LiveTracksPane: View {
       }
       if meeting.backup { source(1) }
       if meeting.options.mix {
-        Label("Микс голосов Jitsi будет создан при сохранении.", systemImage: "waveform")
+        Label("Микс голосов встречи будет создан при сохранении.", systemImage: "waveform")
           .font(.callout).foregroundStyle(.secondary)
       }
     }
@@ -626,6 +668,9 @@ struct LiveTracksPane: View {
         }.contentShape(Rectangle())
       }.buttonStyle(.plain)
       if meeting.expanded.contains(p.id) {
+        if meeting.isTelemost && p.role == "voice" {
+          VoiceNameEditor(meeting: meeting, person: p)
+        }
         Text("ID \(p.id)  ·  пакетов \(meter.packets)  ·  пропущено \(meter.gaps) · опоздало \(meter.late) · \(meter.delayMS) мс · пакет до \(meeting.maxBatch) блоков").font(
           .caption.monospaced()
         ).foregroundStyle(.secondary).textSelection(.enabled)
@@ -680,6 +725,24 @@ struct LiveTrackRow<Trailing: View>: View {
           trailing()
         }
         wave(height: stackedHeight)
+      }
+    }
+  }
+}
+
+private struct VoiceNameEditor: View {
+  @ObservedObject var meeting: Conference
+  let person: BrowserPerson
+  @ViewState private var name = ""
+  var body: some View {
+    HStack {
+      TextField("Имя участника", text: $name)
+        .onAppear { name = person.name }
+        .onSubmit { meeting.renameVoice(person.id, to: name) }
+      Button("Применить") { meeting.renameVoice(person.id, to: name) }
+      Button("Сбросить") {
+        name = ""
+        meeting.renameVoice(person.id, to: "")
       }
     }
   }

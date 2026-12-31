@@ -77,7 +77,7 @@ struct TransferView: View {
         HStack {
           switch stage {
           case .checking: Text("Проверка файлов…")
-          case .preparing: Text("Подготовка Core ML…")
+          case .preparing: Text(transfer.model == .tiny ? "Распаковка TinyASR…" : "Подготовка Core ML…")
           case .downloading(let total): Text(bytesText(bytes) + " из " + bytesText(total))
           }
           Spacer()
@@ -106,6 +106,7 @@ struct TransferView: View {
 struct ModelPicker: View {
   @ObservedObject var job: Transcription
   var manage = false
+  @AppStorage("tinyLanguage") private var tinyLanguage = "ru"
 
   private func confirmRemoval(_ model: SpeechModel) {
     let alert = NSAlert()
@@ -154,7 +155,7 @@ struct ModelPicker: View {
           }.buttonStyle(.plain)
             .disabled(job.phase == .running || (!item.installed && reason != nil))
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .help(item.installed ? "Выбрать по умолчанию" : "Скачать и выбрать")
+            .help(item.installed ? "Выбрать для ручного распознавания" : "Скачать и выбрать")
         }
         Spacer(minLength: 0)
         if manage {
@@ -227,12 +228,12 @@ struct ModelPicker: View {
         if item.id != .giga { Divider() }
         row(item)
       }
-      if job.selectedModel.isWhisper {
+      if job.selectedModel == .tiny || (manage && job.models.contains { $0.id == .tiny && $0.installed }) {
         Divider()
-        Picker("Язык", selection: $job.language) {
-          Text("Автоматически").tag("auto")
+        Picker("Язык TinyASR", selection: $tinyLanguage) {
           Text("Русский").tag("ru")
           Text("Английский").tag("en")
+          Text("Украинский").tag("uk")
         }.disabled(job.phase == .running)
       }
     }.onAppear { job.refreshModels() }

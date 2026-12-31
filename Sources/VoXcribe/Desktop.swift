@@ -122,7 +122,6 @@ extension NSToolbarItem.Identifier {
       attachedSheet == nil, NSApp.modalWindow == nil, let session,
       session.recordings.pendingTrash == nil,
       !session.recordings.confirm, session.recordings.editing?.splitPlan == nil,
-      session.transcription.launch == nil, session.transcription.details == nil,
       (firstResponder as? NSTextView)?.hasMarkedText() != true
     {
       if event.isARepeat { return }
@@ -138,7 +137,6 @@ extension NSToolbarItem.Identifier {
     if job.setup != nil {
       job.setup = nil
     } else if session.showingSettings {
-      if session.settingsEdits?.collapseEditor() == true { return true }
       makeFirstResponder(nil)
       session.closeSettings()
     } else if files.showingLive {
@@ -149,10 +147,6 @@ extension NSToolbarItem.Identifier {
           if job.reply === reply { job.cancelReply() }
         }
       } else { job.cancelReply() }
-    } else if !files.multi, files.movieEditor == nil, files.editing == nil,
-              let review = job.activeReview, review.draft.audio == files.current?.id {
-      if review.editingRow != nil { review.editingRow = nil }
-      else { job.activeReview = nil }
     } else if job.inEditor {
       guard job.canReturnToProject else { return true }
       if let editor = files.editing, files.hasAudioEdits(editor.clip.id) {
@@ -163,7 +157,7 @@ extension NSToolbarItem.Identifier {
         confirmExit("Сохранить расшифровку перед возвратом к проекту?",
                     action: job.resultURL == nil ? "Сохранить…" : "Сохранить копию") {
           guard job.needsTranscriptSave, job.canReturnToProject else { return }
-          job.saveText(other: job.resultURL == nil)
+          job.saveText()
           if !job.needsTranscriptSave { job.backToList() }
         }
       } else {
@@ -272,7 +266,15 @@ extension NSToolbarItem.Identifier {
     windowDidResize(Notification(name: NSWindow.didResizeNotification))
     icon()
     showMain()
+    state.recordings.resumeRenames(state.transcription)
     recorderWindow = RecorderWindow(state: state)
+    DispatchQueue.main.asyncAfter(deadline:.now()+1) { [weak self] in
+      guard let self, !state.showingSettings, !state.capturing, state.transcription.canImport,
+        window.attachedSheet == nil, !state.recordings.legacy.isEmpty,
+        !UserDefaults.standard.bool(forKey:"migrationOffered22") else { return }
+      UserDefaults.standard.set(true,forKey:"migrationOffered22")
+      state.recordings.migrationSheet = true
+    }
     state.$problem.compactMap { $0 }.receive(on: DispatchQueue.main).sink { [weak self] _ in
       if self?.state.recorderWidgetEnabled == true { self?.showMain() }
     }.store(in: &subscriptions)
@@ -297,7 +299,7 @@ extension NSToolbarItem.Identifier {
     guard state.pendingAutoStop == mode else { return }
     showMain()
     let alert = NSAlert()
-    alert.messageText = mode == .meeting ? "Выключить автозапись Jitsi Meet?" : "Выключить автозапись?"
+    alert.messageText = mode == .meeting ? "Выключить автозапись встреч этого сервиса?" : "Выключить автозапись?"
     alert.informativeText =
       mode == .meeting
       ? "Запись остановлена. Если оставить автозапись встречи включённой, в открытой комнате сразу начнётся новый файл."
@@ -346,6 +348,12 @@ extension NSToolbarItem.Identifier {
     importCommand = file.addItem(
       withTitle: "Импорт…", action: #selector(choose), keyEquivalent: "o")
     importCommand?.target = self
+    let open = file.addItem(withTitle:"Открыть папку проекта…",action:#selector(openFolder),keyEquivalent:"o")
+    open.keyEquivalentModifierMask = [.command,.shift]
+    open.target = self
+    file.addItem(withTitle:"Найти проекты в папке…",action:#selector(scanFolders),keyEquivalent:"").target = self
+    file.addItem(withTitle:"Перенести старые проекты…",action:#selector(migrateProjects),keyEquivalent:"").target = self
+    file.addItem(withTitle:"Вернуть исходные записи…",action:#selector(restoreProjects),keyEquivalent:"").target = self
     file.addItem(
       withTitle: "Закрыть окно", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
     let edit = section("Правка")
@@ -544,9 +552,6 @@ extension NSToolbarItem.Identifier {
       small
       ? NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: "Импорт") : nil
   }
-  func windowShouldClose(_ sender: NSWindow) -> Bool {
-    state.settingsEdits?.confirmDiscard() != false
-  }
   func windowWillClose(_ notification: Notification) {
     state.transcription.setup = nil
     state.showingSettings = false
@@ -601,6 +606,27 @@ extension NSToolbarItem.Identifier {
   @objc private func showMain() {
     window.present()
   }
+  func application(_ application: NSApplication, open urls: [URL]) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self, prepareLibrary() else { return }
+      for url in urls {
+        do { try state.recordings.openProject(url,job:state.transcription) }
+        catch { state.recordings.problem = "Выберите папку проекта VoXcribe. " + error.localizedDescription }
+      }
+    }
+  }
+  private func prepareLibrary() -> Bool {
+    showMain()
+    guard window.attachedSheet == nil, !state.recordings.migrating, !state.transcription.inEditor else { NSSound.beep(); return false }
+    state.showingSettings = false
+    state.hideLibrary = false
+    state.showRecordings?()
+    return true
+  }
+  @objc private func openFolder() { if prepareLibrary() { state.recordings.chooseProject(state.transcription) } }
+  @objc private func scanFolders() { if prepareLibrary() { state.recordings.chooseProject(state.transcription,scan:true) } }
+  @objc private func migrateProjects() { if prepareLibrary() { state.recordings.migrationSheet = true } }
+  @objc private func restoreProjects() { if prepareLibrary() { state.recordings.restoreLegacy(state.transcription) } }
   @objc private func choose() {
     showMain()
     state.transcription.choose(in: state.recordingFolder.url)
@@ -713,6 +739,7 @@ extension NSToolbarItem.Identifier {
       alert.runModal()
       return .terminateCancel
     }
+    if state.recordings.migrating { showMain(); return .terminateCancel }
     if state.recordings.merging {
       let alert = NSAlert()
       alert.messageText = "Дождитесь завершения объединения записей."
@@ -727,7 +754,6 @@ extension NSToolbarItem.Identifier {
       return .terminateCancel
     }
     if state.busy || state.transcription.phase == .preparing { return .terminateCancel }
-    guard state.settingsEdits?.confirmDiscard() != false else { return .terminateCancel }
     if state.transcription.hasUnsavedEdits {
       let alert = NSAlert()
       alert.messageText = "Есть несохранённые правки расшифровки"

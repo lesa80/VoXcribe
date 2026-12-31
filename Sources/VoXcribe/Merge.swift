@@ -27,7 +27,7 @@ enum Merge {
     let base = clean.replacingOccurrences(
       of: #"(?:\s*(?:\(\s*[0-9]+\s*\)|\[\s*[0-9]+\s*\]))+$"#, with: "", options: .regularExpression)
     let reserved = [MeetingLabel.localName, MeetingLabel.prefix + MeetingLabel.localName,
-      MeetingLabel.backup, MeetingLabel.mix, "Микс"]
+      MeetingLabel.telemost + MeetingLabel.localName, MeetingLabel.backup, MeetingLabel.mix, MeetingLabel.telemostMix, "Микс"]
     if base.isEmpty || reserved.contains(where: { $0.caseInsensitiveCompare(base) == .orderedSame }) {
       return clean
     }
@@ -219,7 +219,7 @@ enum Merge {
         let origin = lane(source)
         let target = targets[origin] ?? origin
         let label = titles[origin] ?? source.label
-        let name = ["Микс", MeetingLabel.mix].contains(label) ? label + " (источник)" : label
+        let name = MeetingLabel.isMix(label) ? label + " (источник)" : label
         let id = indices[target] ?? outputs.count
         if indices[target] == nil {
           indices[target] = id

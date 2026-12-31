@@ -8,7 +8,6 @@ struct TranscriptChat: View {
   @ObservedObject var files: Recordings
   @ObservedObject var focus: TranscriptFocus
   var previewPath: URL?
-  var normalized = false
   var messagesOnly = false
   private var preview: Bool { previewPath != nil }
   private struct Destination: Equatable {
@@ -37,9 +36,6 @@ struct TranscriptChat: View {
             HStack(spacing: 8) {
               if let previewPath {
                 Text("Чат").font(.title3.bold())
-                if normalized {
-                  Text("Нормализованный").font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                }
                 Spacer(minLength: 0)
                 Button {
                   job.open(media.url, existing: true, version: previewPath, keepPlayback: true)

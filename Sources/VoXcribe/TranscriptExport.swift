@@ -32,12 +32,10 @@ struct TranscriptExport: Codable, Equatable {
     clockText(Double(ms / 1000)) + String(format: format == .srt ? ",%03d" : ".%03d", ms % 1000)
   }
 
-  var includesPeople: Bool { format != .plain && people }
-
-  func renderRow(_ row: TranscriptDocument.Row, number count: Int, speaker: String, track: String?) throws -> String {
+  private func renderRow(_ row: TranscriptDocument.Row, number count: Int, track: String?) throws -> String {
     if format == .plain { return row.clean }
     var names = [String]()
-    if people, !speaker.isEmpty { names.append(speaker) }
+    if people, !row.label.isEmpty { names.append(row.label) }
     if let track, tracks || (people && names.isEmpty), !names.contains(track) { names.append(track) }
     var who = names.joined(separator: " · ")
     if !who.isEmpty && format == .markdown { who = "**" + who + "**" }
@@ -59,7 +57,7 @@ struct TranscriptExport: Codable, Equatable {
     return index + stamp(first) + " --> " + stamp(last) + "\n" + text
   }
 
-  func join(_ rows: [String]) -> String {
+  private func join(_ rows: [String]) -> String {
     (format == .vtt ? "WEBVTT\n\n" : "") + rows.joined(separator: "\n\n") + "\n"
   }
 
@@ -68,7 +66,7 @@ struct TranscriptExport: Codable, Equatable {
     for row in doc.rows where !row.removed && !row.clean.isEmpty {
       if result.count >= limit { break }
       let track = row.track.flatMap { labels.indices.contains($0) ? labels[$0] : nil }
-      result.append(try renderRow(row, number: result.count + 1, speaker: row.label, track: track))
+      result.append(try renderRow(row, number: result.count + 1, track: track))
     }
     guard !result.isEmpty else { throw Failure("Нет текста для экспорта.") }
     return join(result)

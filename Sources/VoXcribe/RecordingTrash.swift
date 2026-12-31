@@ -1,11 +1,36 @@
 import Foundation
 
+/// Legacy sidecars are recognized only among files explicitly linked to a recording.
+enum RecordingAttachment {
+  case text, timing, meetingLog, screenLog, meetingVideo, screenVideo, oldDocument, oldMetadata
+
+  init?(_ path: String) {
+    let name = (path as NSString).lastPathComponent
+    if name.hasSuffix(".artifact.md") || name.hasSuffix(".artifact.txt") { self = .oldDocument }
+    else if name.hasSuffix(".artifact.json") { self = .oldMetadata }
+    else if name.hasSuffix(".transcript.json") { self = .timing }
+    else if name.hasSuffix(".screen.json") { self = .screenLog }
+    else if name.hasSuffix(".screen.mp4") { self = .screenVideo }
+    else if name.hasSuffix(".jitsi.json") { self = .meetingLog }
+    else if name.hasSuffix(".jitsi.mp4") { self = .meetingVideo }
+    else if (name as NSString).pathExtension.lowercased() == "txt" { self = .text }
+    else { return nil }
+  }
+
+  var isMedia: Bool {
+    switch self {
+    case .meetingLog, .screenLog, .meetingVideo, .screenVideo: true
+    default: false
+    }
+  }
+}
+
 /// Only files explicitly linked by VoXcribe may accompany the source to the Trash.
 struct RecordingTrash: Identifiable {
   struct File: Identifiable, Equatable {
     let id: URL
     let size: Int
-    private let modified: Date?
+    let modified: Date?
     private let device: NSNumber
     private let inode: NSNumber
     var fileNumber: UInt64 { inode.uint64Value }
@@ -63,10 +88,7 @@ struct RecordingTrash: Identifiable {
     owners = links
     artifacts = links.keys.sorted { $0.path < $1.path }.compactMap {
       guard links[$0]?.isSubset(of: targets) == true,
-        $0.pathExtension.lowercased() == "txt" || $0.lastPathComponent.hasSuffix(".transcript.json")
-          || $0.lastPathComponent.hasSuffix(".artifact.json") || $0.lastPathComponent.hasSuffix(".artifact.md")
-          || $0.lastPathComponent.hasSuffix(".screen.json") || $0.lastPathComponent.hasSuffix(".screen.mp4")
-          || $0.lastPathComponent.hasSuffix(".jitsi.json") || $0.lastPathComponent.hasSuffix(".jitsi.mp4")
+        RecordingAttachment($0.path) != nil
       else {
         return nil
       }

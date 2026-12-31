@@ -23,7 +23,7 @@ async function refresh(type='status',meetingId) {
     const rec=['recording','paused'].includes(r.state)
     $('state').textContent=r.status
     $('clock').textContent=rec?[Math.floor(r.seconds/3600),Math.floor(r.seconds/60)%60,r.seconds%60].map(x=>String(x).padStart(2,'0')).join(':'):''
-    $('info').textContent=r.meeting?(r.title?r.title+' · ':'')+'Потоков Jitsi: '+r.count+' · Резерв '+(r.backup?'вкл.':'выкл.'):''
+    $('info').textContent=r.meeting?(r.title?r.title+' · ':'')+'Аудиопотоков: '+r.count+' · Резерв '+(r.backup?'вкл.':'выкл.'):''
     $('record').classList.toggle('stop',rec)
     $('record').disabled=!r.meetingId || (!rec && !r.canStart)
     $('record').textContent=rec?'Завершить запись':'Начать запись'

@@ -1,7 +1,7 @@
 import Foundation
 
 struct ModelSetup {
-  static let order: [SpeechModel] = [.giga, .vad, .turbo, .large]
+  static let order: [SpeechModel] = [.giga, .vad, .tiny]
   private(set) var selection: Set<SpeechModel> = [.giga, .vad]
 
   let fromSettings: Bool

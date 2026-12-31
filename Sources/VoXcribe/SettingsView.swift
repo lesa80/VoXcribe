@@ -6,11 +6,11 @@ struct SettingsView: View {
   @ObservedObject var folder: RecordingFolder
   @ObservedObject var filter: AppFilter
   @ObservedObject var transcription: Transcription
+  @AppStorage("liveRefine") private var refine = true
   @AppStorage("stopAfter") private var stopAfter = 30
   @AppStorage("settingsPage") private var page = 0
-  static let updatesPage = 7
+  static let updatesPage = 4
   let session: Session
-  let edits: LanguageEdits
   let recordingStatus: String?
   let close: () -> Void
 
@@ -22,7 +22,7 @@ struct SettingsView: View {
 
   private func choose() {
     let panel = NSOpenPanel()
-    panel.title = "Папка для записей VoXcribe"
+    panel.title = "Папка новых проектов VoXcribe"
     panel.prompt = "Выбрать"
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
@@ -63,18 +63,12 @@ struct SettingsView: View {
     Section("Автозапись", "waveform", .purple, "Запись по голосу включается на главном экране в блоке «Автозапись»."),
     Section("Расшифровка", "text.alignleft", .teal, "Распознавание речи выполняется на этом Mac."),
     Section("Интеграции", "puzzlepiece.extension.fill", .indigo, "Подключите сервис встреч, чтобы записывать голоса участников по отдельности."),
-    Section("Подключения", "network", .blue, "Укажите адрес сервера и выберите модель для обработки текста."),
-    Section("Промпты", "text.bubble.fill", .purple, "Инструкции для исправления расшифровки и создания документов."),
-    Section("Словари", "character.book.closed.fill", .orange, "Подскажите модели правильное написание имён, сокращений и терминов."),
     Section("Обновления", "arrow.down.circle.fill", .blue, "Новые версии VoXcribe и загрузка с GitHub.")
   ]
   private var current: Int { sections.indices.contains(page) ? page : 0 }
 
-  private let generalPages = [0, 1, 2, 3, Self.updatesPage]
-  private let modelPages = [4, 5, 6]
-
-  private func links(_ range: [Int]) -> some View {
-    ForEach(range, id: \.self) { index in
+  private var links: some View {
+    ForEach(sections.indices, id: \.self) { index in
       let entry = sections[index]
       Button { page = index } label: {
         HStack(spacing: 11) {
@@ -83,7 +77,6 @@ struct SettingsView: View {
             .background(entry.color.gradient, in: RoundedRectangle(cornerRadius: 8))
           Text(entry.title).font(.system(size: 14, weight: current == index ? .semibold : .regular))
           Spacer(minLength: 0)
-          if modelPages.contains(index) { PendingChange(edits: edits, tab: index - 4) }
         }.padding(.horizontal, 10).frame(height: 44)
           .background(current == index ? Color.accentColor.opacity(0.14) : .clear,
                       in: RoundedRectangle(cornerRadius: 11)).contentShape(Rectangle())
@@ -95,10 +88,7 @@ struct SettingsView: View {
     VStack(alignment: .leading, spacing: 4) {
       Text("Настройки").font(.system(size: 22, weight: .bold))
         .padding(.leading, 10).padding(.bottom, 15)
-      links(generalPages)
-      Text("Языковые модели").font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary)
-        .padding(.leading, 10).padding(.top, 17).padding(.bottom, 3)
-      links(modelPages)
+      links
       AppFooter().padding(.horizontal, 8)
     }.padding(.horizontal, 12).padding(.vertical, 18).frame(width: 222)
       .background(LinearGradient(colors: [.cyan.opacity(0.08), .indigo.opacity(0.09)],
@@ -107,8 +97,7 @@ struct SettingsView: View {
 
   private var menu: some View {
     Menu {
-      ForEach(generalPages + modelPages, id: \.self) { index in
-        if index == 4 { Divider() }
+      ForEach(sections.indices, id: \.self) { index in
         Button { page = index } label: {
           Label(sections[index].title, systemImage: current == index ? "checkmark" : sections[index].symbol)
         }
@@ -134,7 +123,7 @@ struct SettingsView: View {
             if wide { Text(sections[current].title).font(.system(size: 23, weight: .bold)) }
             else { menu }
             Spacer(minLength: 4)
-            Button("Готово", action: close).actionStyle(!modelPages.contains(current) ? .accentColor : nil)
+            Button("Готово", action: close).actionStyle(.accentColor)
               .keyboardShortcut(.cancelAction).help("Вернуться к работе (Esc)")
           }
           if bounds.size.height > 560 {
@@ -142,9 +131,6 @@ struct SettingsView: View {
               .fixedSize(horizontal: false, vertical: true).padding(.top, 5)
           }
           Divider().padding(.vertical, 14)
-          if modelPages.contains(current) {
-            LanguageSettings(edits: edits, tab: current - 4).id(current)
-          } else {
             ScrollView {
               VStack(alignment: .leading, spacing: 16) {
                 switch current {
@@ -156,15 +142,14 @@ struct SettingsView: View {
                 }
               }.frame(maxWidth: .infinity, alignment: .leading).padding(3)
             }.id(current)
-          }
-          if !modelPages.contains(current) || recordingStatus != nil {
+          Group {
             Divider().padding(.vertical, 12)
             if let recordingStatus {
               HStack {
                 Circle().fill(.red).frame(width: 8, height: 8)
                 Text(recordingStatus).monospacedDigit()
               }
-            } else if current == 3 && (meeting.editingSite || !meeting.prepared) && meeting.options.available {
+            } else if current == 3 && (meeting.editingSite || meeting.site.host.isEmpty) && meeting.options.available {
               Text("Подтвердите адрес сайта в форме подключения.").foregroundStyle(.secondary)
             } else {
               Label("Изменения сохраняются автоматически", systemImage: "checkmark.circle")
@@ -172,7 +157,7 @@ struct SettingsView: View {
             }
           }
         }.padding(.horizontal, margin).padding(.top, 16).padding(.bottom, 14)
-          .frame(maxWidth: modelPages.contains(current) && current >= 5 ? .infinity : 1040).frame(maxWidth: .infinity)
+          .frame(maxWidth: 1040).frame(maxWidth: .infinity)
       }.controlSize(.large)
     }.background(Color(nsColor: .windowBackgroundColor).overlay(Color.primary.opacity(0.025)))
   }
@@ -199,7 +184,7 @@ struct SettingsView: View {
           Button("По умолчанию") { folder.reset() }.actionStyle().disabled(folder.isDefault)
         }
       }.padding(16).settingsPanel()
-      Text("Новая папка используется со следующей записи. Готовые файлы останутся на месте.").font(
+      Text("В этой папке создаётся отдельная папка для каждого проекта. Существующие проекты останутся на месте.").font(
         .callout
       ).foregroundStyle(.secondary)
       Text("Формат и дорожки").font(.title3.bold()).padding(.top, 4)
@@ -249,26 +234,37 @@ struct SettingsView: View {
   }
   private var recognition: some View {
     Group {
-      LivePreferences().padding(16).settingsPanel()
+      LivePreferences(job: transcription).padding(16).settingsPanel()
       VStack(alignment: .leading, spacing: 6) {
-        SettingSwitch(
-          title: "Расшифровывать после сохранения", isOn: $transcription.autoTranscribe
-        )
-        .font(.headline)
-        Text("Для записей без живой транскрипции. Микрофон и системный звук распознаются отдельно.")
-          .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Label("После записи", systemImage: "text.badge.checkmark").font(.headline)
+        SettingSwitch(title: "Уточнять онлайн-транскрипцию по полной записи", isOn: $refine)
+        SettingSwitch(title: "Распознавать записи без онлайн-транскрипции", isOn: $transcription.autoTranscribe)
+        Text("Выбранные модели обработают запись по очереди. Каждая сохранит отдельную версию в проекте. Текст онлайн-чата останется доступен.")
+          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        ForEach(SpeechModel.recognizers) { model in
+          let ready = transcription.models.contains { $0.id == model && $0.installed }
+          let checked = transcription.afterRecording.contains(model)
+          Toggle(model.title + (ready ? "" : " · требуется установка"), isOn: Binding(
+            get: { transcription.afterRecording.contains(model) },
+            set: { enabled in
+              if enabled { transcription.afterRecording.insert(model) }
+              else { transcription.afterRecording.remove(model) }
+            }
+          )).toggleStyle(.checkbox).disabled(!ready && !checked)
+        }
+        if (refine || transcription.autoTranscribe) && !transcription.models.contains(where: {
+          $0.installed && transcription.afterRecording.contains($0.id)
+        }) {
+          Label("Выберите хотя бы одну установленную модель.", systemImage: "exclamationmark.triangle")
+            .foregroundStyle(.orange)
+        }
         Divider().padding(.vertical, 4)
         SettingSwitch(title: "Пропускать участки без речи", isOn: $transcription.useVAD)
         Text(transcription.models.contains { $0.id == .vad && $0.installed }
           ? "Silero VAD находит речь в записях и импортированных файлах. Если пропадают тихие реплики, отключите эту опцию."
           : "Установите Silero VAD, чтобы пропускать участки без речи. Пока обрабатывается вся дорожка.")
           .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        if transcription.autoTranscribe
-          && !transcription.models.contains(where: { $0.installed && $0.id != .vad })
-        {
-          Label("Установите модель распознавания.", systemImage: "exclamationmark.triangle")
-            .foregroundStyle(.orange)
-        }
+        Text("TinyASR всегда использует собственный детектор речи.").foregroundStyle(.secondary)
       }.frame(maxWidth: .infinity, alignment: .leading).padding(16).settingsPanel()
       HStack {
         Text("Модели").font(.title3.bold())
@@ -281,31 +277,18 @@ struct SettingsView: View {
       }
       VStack(alignment: .leading, spacing: 14) {
         Text(transcription.canTranscribe
-          ? "Нажмите на название модели, чтобы использовать её по умолчанию."
-          : "Для расшифровки скачайте GigaAM-v4 или одну из моделей Whisper.")
+          ? "Нажмите на название модели, чтобы выбрать её для ручного распознавания. Язык каждого движка применяется во всех режимах."
+          : "Для расшифровки скачайте одну из моделей распознавания.")
           .foregroundStyle(.secondary)
         ModelPicker(job: transcription, manage: true)
       }.padding(16).settingsPanel()
       Text("Сохранение текста").font(.title3.bold())
       VStack(alignment: .leading, spacing: 12) {
-        Label("TXT и JSON рядом с исходником", systemImage: "doc.plaintext").font(.headline)
+        Label("TXT и JSON в папке Transcripts проекта", systemImage: "doc.plaintext").font(.headline)
         Text(
-          "TXT содержит текст с таймкодами. В JSON остаются исходный текст и разметка для подсветки и сравнения правок. При совпадении имён добавляется номер."
+          "TXT содержит текст с таймкодами. В JSON остаются исходный текст и разметка для подсветки и сравнения правок. У каждой версии своя пара файлов."
         ).foregroundStyle(.secondary).font(.body)
       }.padding(16).settingsPanel()
-    }
-  }
-}
-
-private struct PendingChange: View {
-  @ObservedObject var edits: LanguageEdits
-  let tab: Int
-
-  var body: some View {
-    if edits.changed(tab) {
-      Circle().fill(Color.accentColor).frame(width: 7, height: 7)
-        .accessibilityLabel("Есть несохранённые изменения")
-        .help("Есть несохранённые изменения")
     }
   }
 }

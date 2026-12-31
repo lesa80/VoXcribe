@@ -27,11 +27,7 @@ enum EditingTest {
     precondition(WorkspaceLayout.voiceWidth(1300, preferred: 455) == 455)
     precondition(WorkspaceLayout.menuWidth(960, preferred: 453) == 453)
     precondition(WorkspaceLayout.menuWidth(960, preferred: 0) == 211)
-    guard ProjectSection.resolve(nil, in: [.audio, .chat]) == .chat,
-      ProjectSection.resolve(.documents, in: [.audio, .chat, .documents]) == .documents,
-      ProjectSection.resolve(.normalized, in: [.audio, .chat]) == .chat,
-      ProjectSection.resolve(.chat, in: [.audio, .video]) == .audio
-    else { throw Failure("Не удалось выбрать доступный материал проекта") }
+    precondition(ProjectSection.allCases.map(\.rawValue) == ["Транскрипция", "Аудио", "Видео"])
     var trimmed = EditTimeline(frames: 100)
     trimmed.edit(30..<50)
     trimmed.edit(5..<15, mute: 1)

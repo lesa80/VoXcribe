@@ -35,8 +35,10 @@ import UniformTypeIdentifiers
     let panel = NSSavePanel()
     panel.title = "Сохранить видео"
     panel.message = "MP4 · " + movie.presentation.style.encoding.codec.rawValue + " · ≈ " + bytesText(movie.estimatedBytes)
-    panel.directoryURL = original.deletingLastPathComponent()
+    let folder = ProjectFolder.find(original)
+    panel.directoryURL = (try? folder?.directory("Exports")) ?? original.deletingLastPathComponent()
     panel.nameFieldStringValue = MovieExport.destination(for: original, srt: movie.presentation.style.subtitles == .srt).lastPathComponent
+    if let folder { panel.nameFieldStringValue = folder.info.title.replacingOccurrences(of: "/", with: "-") + ".mp4" }
     panel.allowedContentTypes = [.mpeg4Movie]
     guard panel.runModal() == .OK, let url = panel.url else { return }
     do {
@@ -172,6 +174,20 @@ import UniformTypeIdentifiers
 }
 
 // A lane or voice number is meaningful only for this exact pair of input files.
+struct ProjectCut: Codable {
+  let selection: MovieSelection
+  let preferences: MoviePreferences
+  let title: String
+  let custom: Bool
+
+  func valid(for source: MovieProject) -> Bool {
+    let choice = selection
+    return preferences.valid && choice.order.sorted() == source.initial.order.sorted()
+      && choice.enabled.isSubset(of: Set(choice.order)) && choice.voices.isSubset(of: source.initial.voices)
+      && choice.excluded.isSubset(of: Set(source.parts.map(\.id))) && title.count <= 512
+  }
+}
+
 struct MoviePreset {
   let audio: RecordingTrash.File
   let journal: RecordingTrash.File
@@ -190,7 +206,8 @@ struct MoviePreset {
   @Published var titleOverride = MovieTitleOverride() {
     didSet {
       if let project, titleOverride != oldValue {
-        titleOverride.save(for: project.audioFile, to: defaults)
+        if folder != nil { saveProjectCut() }
+        else { titleOverride.save(for: project.audioFile, to: defaults) }
       }
     }
   }
@@ -269,7 +286,10 @@ struct MoviePreset {
   private let defaults: UserDefaults
   @Published private var preferences: MoviePreferences {
     didSet {
-      if preferences != oldValue { preferences.save(to: defaults) }
+      if preferences != oldValue {
+        if folder != nil { saveProjectCut() }
+        else { preferences.save(to: defaults) }
+      }
     }
   }
   var style: MovieStyle {
@@ -341,6 +361,7 @@ struct MoviePreset {
 
   private func remember() {
     guard let project else { return }
+    if folder != nil { saveProjectCut(); return }
     let preset = MoviePreset(audio: project.audioFile, journal: project.journalFile,
       selection: selection)
     resumeSelection = preset
@@ -349,6 +370,16 @@ struct MoviePreset {
 
   deinit { analysis?.cancel(); preparation?.cancel() }
   private var preparation: Task<Void, Never>?
+  private var folder: ProjectFolder?
+  private func saveProjectCut() {
+    guard let folder, project != nil else { return }
+    do {
+      let url = try folder.directory("Edit").appendingPathComponent("video.json")
+      let cut = ProjectCut(selection: selection, preferences: preferences,
+        title: titleOverride.text, custom: titleOverride.enabled)
+      try JSONEncoder().encode(cut).write(to: url, options: .atomic)
+    } catch { problem = "Монтаж не сохранён. " + error.localizedDescription }
+  }
   private var resumeSelection: MoviePreset?
   var changed: ((MoviePreset) -> Void)?
 
@@ -358,6 +389,7 @@ struct MoviePreset {
     self.transcript = transcript
     self.url = url
     resumeSelection = restoring
+    folder = ProjectFolder.find(url)
   }
 
   func load() async {
@@ -365,7 +397,8 @@ struct MoviePreset {
     loading = true
     problem = nil
     do {
-      let source = try await MovieProject.load(url)
+      var source = try await MovieProject.load(url)
+      if let folder { source.heading.name = folder.info.title }
       try Task.checkCancellation()
       availableText = .empty
       textIssue = nil
@@ -376,7 +409,22 @@ struct MoviePreset {
       try Task.checkCancellation()
       var choice = source.initial
       titleOverride = .load(for: source.audioFile, original: source.heading.name, from: defaults)
-      if let saved = resumeSelection, saved.audio == source.audioFile, saved.journal == source.journalFile {
+      if let folder {
+        titleOverride.text = folder.info.customTitle ?? source.heading.name
+        titleOverride.enabled = folder.info.useCustomTitle ?? false
+        let url = folder.root.appendingPathComponent("Edit/video.json")
+        if FileManager.default.fileExists(atPath: url.path) {
+          guard try RecordingTrash.File(url).size < 4_194_304,
+                let cut = try? JSONDecoder().decode(ProjectCut.self, from: Data(contentsOf: url)), cut.valid(for: source)
+          else { throw Failure("Сохранённый монтаж не соответствует дорожкам. Проверьте Edit/video.json.") }
+          preferences = cut.preferences
+          choice = cut.selection
+          choice.excluded.formUnion(source.initial.excluded)
+          titleOverride.enabled = cut.custom
+          titleOverride.text = cut.title
+        }
+      }
+      if folder == nil, let saved = resumeSelection, saved.audio == source.audioFile, saved.journal == source.journalFile {
         choice = saved.selection
         choice.excluded.formUnion(source.initial.excluded)
       }

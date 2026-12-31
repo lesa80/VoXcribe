@@ -1,17 +1,24 @@
 import SwiftUI
 
-/// Built from the existing recording and its sidecars. No project migration or extra copies.
+/// Prefer project metadata, with a fallback for older recordings.
 struct ProjectSummary {
   var media: Media?
   var versions = [URL]()
-  var normalized = [URL]()
-  var drafts = [LanguageDraft]()
   struct Version {
     let model: String
     let lines: Int
     let date: Date
     let base: String?
     let name: String?
+    static func from(_ version: ProjectManifest.Version, in project: ProjectFolder) -> Self {
+      let model = version.engine.flatMap(SpeechModel.init(rawValue:))?.title ?? version.engine ?? "Текст"
+      return Self(model: model, lines: version.count ?? 0, date: version.date,
+                  base: project.version(version.parent)?.path, name: version.name)
+    }
+    var displayTitle: String {
+      [model, name ?? "", date.formatted(date: .abbreviated, time: .standard)]
+        .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
     var description: String {
       [name ?? "", model, lines > 0 ? "Реплик · \(lines)" : ""].filter { !$0.isEmpty }.joined(separator: "   ·   ")
     }
@@ -30,30 +37,36 @@ struct ProjectSummary {
       info.tracks = media.tracks.map { media.label(for: $0) }
       info.videoCount = await MovieProject.videoCount(file)
       var participants = [TranscriptDocument.Voice]()
+      let project = ProjectFolder.find(file)
       for path in versions.reversed() {
+        if let project, let version = project.info.versions.first(where: { project.root.appendingPathComponent($0.file) == path }) {
+          info.versionDetails[path] = .from(version, in: project)
+          info.versions.append(path)
+          if participants.isEmpty && media.isMeeting, let text = try? String(contentsOf: path, encoding: .utf8) {
+            let archive = TranscriptArchive.read(path, text: text, duration: media.duration)
+            participants = TranscriptDocument(archive: archive, text: text, labels: info.tracks, review: false).voices
+          }
+          continue
+        }
         try Task.checkCancellation()
         guard let text = try? String(contentsOf: path, encoding: .utf8) else { continue }
         let archive = TranscriptArchive.read(path, text: text, duration: media.duration)
-        let origin = archive.normalization.flatMap { try? JSONDecoder().decode(LanguageOrigin.self, from: $0) }
         let date = (try? path.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
         let count = archive.aligned?.count ?? archive.segments.count
-        info.versionDetails[path] = Version(model: origin?.profile.model ?? archive.engine,
-          lines: count, date: date, base: origin?.source, name: archive.versionName)
-        if archive.normalization != nil { info.normalized.append(path) }
-        else { info.versions.append(path) }
+        info.versionDetails[path] = Version(model: SpeechModel(rawValue: archive.engine)?.title ?? archive.engine,
+          lines: count, date: date, base: archive.parentFile, name: archive.versionName)
+        info.versions.append(path)
         if participants.isEmpty && media.isMeeting {
           participants = TranscriptDocument(archive: archive, text: text, labels: info.tracks, review: false).voices
         }
       }
       info.versions.sort { info.versionDetails[$0]!.date > info.versionDetails[$1]!.date }
-      info.normalized.sort { info.versionDetails[$0]!.date > info.versionDetails[$1]!.date }
       for track in media.tracks {
         let voice = participants.first { $0.id == .track(track.id) }
           ?? TranscriptDocument.Voice(id: .track(track.id), name: media.label(for: track))
-        if track.label.hasPrefix(MeetingLabel.prefix) { info.speakers.append(voice) }
+        if MeetingLabel.isParticipant(track.label) { info.speakers.append(voice) }
       }
       info.speakers.sort { $0.seconds > $1.seconds }
-      info.drafts = try LanguageDraft.list(file)
     } catch { info.issue = error.localizedDescription }
     return info
   }
@@ -64,7 +77,6 @@ struct ProjectOverview: View {
   @ObservedObject var files: Recordings
   @ObservedObject var job: Transcription
   @ViewState private var summary: ProjectSummary?
-  @ViewState private var folded = false
   @ViewState private var participants = false
   @AppStorage("projectMenuWidth") private var preferred = 0.0
   private var queued: Bool { job.requests.contains { $0.url == clip.id } }
@@ -72,20 +84,19 @@ struct ProjectOverview: View {
 
   var body: some View {
     let paths = files.versions(clip.id)
-    let documents = files.documents(clip.id)
     GeometryReader { area in
       let compact = area.size.height < 580
       VStack(alignment: .leading, spacing: compact ? 8 : 14) {
-        heading(width: area.size.width, documents: documents)
+        heading(width: area.size.width)
         if clip.missing {
           Label("Исходный файл недоступен", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
         } else {
           ProjectPlayer(clip: clip, files: files, clock: files.playhead)
           if let info = summary {
             if let issue = info.issue { Text(issue).foregroundStyle(.orange).lineLimit(2).help(issue) }
-            if !compact && !files.projectFocus { nextStep(info) }
+            if !compact && !files.projectFocus { nextStep }
             Divider()
-            workspace(info, documents, width: area.size.width).environment(\.projectFocus, files.projectFocus)
+            workspace(info, width: area.size.width).environment(\.projectFocus, files.projectFocus)
           } else {
             ProgressView("Читаем материалы…").frame(maxWidth: .infinity).padding()
           }
@@ -95,8 +106,7 @@ struct ProjectOverview: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
     .padding(.horizontal, WorkspaceLayout.projectInset)
-    .task(id: paths.map(\.path) + [job.languageWork?.launch.id.uuidString ?? "",
-      job.languageWork?.draft?.id.uuidString ?? "", job.activeReview?.draft.id.uuidString ?? "", clip.source]) {
+    .task(id: paths.map(\.path) + [clip.source]) {
       let file = clip.id
       let load = Task.detached(priority: .userInitiated) { await ProjectSummary.load(file, versions: paths) }
       let value = await withTaskCancellationHandler { await load.value } onCancel: { load.cancel() }
@@ -106,17 +116,18 @@ struct ProjectOverview: View {
     }
   }
 
-  private func heading(width: CGFloat, documents: [URL]) -> some View {
+  private func heading(width: CGFloat) -> some View {
     HStack {
       VStack(alignment: .leading, spacing: 6) {
         Text(clip.name).font(.system(size: 26, weight: .bold)).lineLimit(2)
           .truncationMode(.middle).help(clip.id.path)
+          .onTapGesture(count:2) { if files.projects[clip.id] != nil { files.renaming = clip } }
         HStack(spacing: 8) {
           if !files.projectFocus, WorkspaceLayout.menuWidth(width, preferred: preferred) == nil, let info = summary {
-            let items = info.materials(format: clip.ext, documents: documents)
-            let active = files.projectSection ?? (info.normalized.isEmpty ? .transcript : .normalized)
+            let items = info.materials(format: clip.ext)
+            let active = files.projectSection ?? .chat
             Menu {
-              ForEach(items.dropFirst()) { item in
+              ForEach(items) { item in
                 Button { select(item.id) } label: {
                   Label(item.description, systemImage: item.id == active ? "checkmark" : item.id.symbol)
                 }
@@ -158,7 +169,7 @@ struct ProjectOverview: View {
           }
       }
       Menu {
-        Button("Показать в Finder") { NSWorkspace.shared.activateFileViewerSelecting([clip.id]) }
+        ProjectFileActions(clip:clip,files:files)
         Button("Удалить проект…", role: .destructive) { files.requestTrash([clip.id], job: job) }
       } label: { Image(systemName: "ellipsis.circle").font(.title2) }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Действия с проектом")
@@ -170,29 +181,18 @@ struct ProjectOverview: View {
     return voiceColor(track: i, name: voice.name, media: media)
   }
 
-  @ViewBuilder private func nextStep(_ info: ProjectSummary) -> some View {
-    if job.activeReview?.draft.audio == clip.id {
-      EmptyView()
-    } else if job.locked && job.media?.url == clip.id {
+  @ViewBuilder private var nextStep: some View {
+    if job.locked && job.media?.url == clip.id {
       hint(job.phase == .running ? "Распознаём речь" : "Текст готов", "Открыть") { job.revealJob() }
     } else if queued {
       hint("Распознавание в очереди", "Показать") { job.open(clip.id) }
-    } else if files.projectSection != .normalized && !(files.projectSection == nil && !info.normalized.isEmpty), let draft = info.drafts.first {
-      hint("Текст готов к проверке", "Проверить правки", "Реплик в черновике · \(draft.proposals.count). Оригинал сохранён.") {
-        if let media = info.media { job.openReview(draft, media: media) }
-      }
-    } else if let work = job.languageWork, work.audio == clip.id {
-      LanguageProgress(job: job, work: work)
     }
   }
 
-  private func hint(_ title: String, _ button: String, _ detail: String = "", action: @escaping () -> Void) -> some View {
+  private func hint(_ title: String, _ button: String, action: @escaping () -> Void) -> some View {
     HStack(spacing: 12) {
-      Image(systemName: "sparkles").font(.title2).foregroundStyle(.blue)
-      VStack(alignment: .leading, spacing: 4) {
-        Text(title).font(.headline)
-        if !detail.isEmpty { Text(detail).font(.callout).foregroundStyle(.secondary) }
-      }
+      Image(systemName: "waveform").font(.title2).foregroundStyle(.blue)
+      Text(title).font(.headline)
       Spacer(minLength: 0)
       Button(button, action: action).actionStyle(.blue).controlSize(.large).fixedSize()
         .disabled(busyElsewhere)
@@ -200,9 +200,9 @@ struct ProjectOverview: View {
       startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 15))
   }
 
-  private func workspace(_ info: ProjectSummary, _ documents: [URL], width: CGFloat) -> some View {
-    let items = info.materials(format: clip.ext, documents: documents)
-    let active = files.projectSection ?? (info.normalized.isEmpty ? .transcript : .normalized)
+  private func workspace(_ info: ProjectSummary, width: CGFloat) -> some View {
+    let items = info.materials(format: clip.ext)
+    let active = files.projectSection ?? .chat
     let menuWidth = files.projectFocus ? nil : WorkspaceLayout.menuWidth(width, preferred: preferred)
     return HStack(alignment: .top, spacing: 0) {
       if let menuWidth {
@@ -210,19 +210,7 @@ struct ProjectOverview: View {
           Text("Материалы").font(.title3.bold()).frame(height: 34)
           ScrollView {
             VStack(spacing: 3) {
-              HStack(spacing: 0) {
-                option(items[0], active)
-                Button { folded.toggle() } label: {
-                  Image(systemName: folded ? "chevron.right" : "chevron.down").frame(width: 30, height: 34)
-                }.buttonStyle(.plain).accessibilityLabel("Виды транскрипции")
-              }
-              if !folded {
-                VStack(spacing: 3) {
-                  ForEach(items[1...2]) { item in option(item, active) }
-                }.padding(.leading, 10).overlay(alignment: .leading) { Rectangle().fill(Color.secondary.opacity(0.18)).frame(width: 1) }.padding(.leading, 21)
-              }
-              Divider().padding(.vertical, 5)
-              ForEach(items.dropFirst(3)) { item in option(item, active) }
+              ForEach(items) { item in option(item, active) }
             }
           }
         }.frame(width: menuWidth)
@@ -230,13 +218,7 @@ struct ProjectOverview: View {
       }
       VStack(alignment: .leading, spacing: 10) {
         if let media = info.media {
-          if let review = job.activeReview, review.draft.audio == clip.id {
-            GeometryReader { area in
-              NormalizationPane(job: job, review: review, media: media, width: area.size.width).id(review.draft.id)
-            }
-          } else {
             pane(active, info, media).id(active)
-          }
         }
       }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -244,17 +226,11 @@ struct ProjectOverview: View {
 
   private func select(_ section: ProjectSection) {
     guard job.applyReply() else { return }
-    job.activeReview = nil
-    if section == .chat {
-      folded = false
-      files.projectSection = files.lastTranscript
-    } else {
-      files.projectSection = section
-    }
+    files.projectSection = section
   }
 
   private func option(_ item: ProjectMaterial, _ active: ProjectSection) -> some View {
-    let selected = active == item.id || (folded && item.id == .chat && (active == .transcript || active == .normalized))
+    let selected = active == item.id
     return Button { select(item.id) } label: {
       ProjectMaterialRow(item: item, selected: selected)
     }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : []).help(item.description)
@@ -262,14 +238,12 @@ struct ProjectOverview: View {
 
   @ViewBuilder private func pane(_ section: ProjectSection, _ info: ProjectSummary, _ media: Media) -> some View {
     switch section {
-    case .chat, .transcript, .normalized:
-      ProjectText(section: section, info: info, media: media, job: job, files: files)
+    case .chat:
+      ProjectText(info: info, media: media, job: job, files: files)
     case .audio:
       ProjectAudio(clip: clip, media: media, files: files, job: job)
     case .video:
       ProjectVideo(file: clip.id, files: files, clock: files.playhead)
-    case .documents:
-      LanguageDocuments(job: job, files: files, media: media, preview: true)
     }
   }
 }

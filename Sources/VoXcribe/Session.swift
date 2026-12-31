@@ -39,14 +39,8 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     if meetingRecording { return true }
     return (conference.room == nil || (phase == .paused && !automatic)) && sources.contains(true)
   }
-  private(set) var settingsEdits: LanguageEdits?
-  @Published var showingSettings = false {
-    willSet {
-      if newValue != showingSettings { settingsEdits = newValue ? LanguageEdits() : nil }
-    }
-  }
+  @Published var showingSettings = false
   func closeSettings() {
-    guard settingsEdits?.confirmDiscard() != false else { return }
     showingSettings = false
   }
   // Retain the previous choice of a detached recorder on the first launch after upgrading.
@@ -239,7 +233,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     case .recording where meetingRecording:
       return conference.lost
         ? (conference.backupLive ? "Пишется только резерв" : "Связь прервана")
-        : "Запись · " + conference.site.title
+        : "Запись · " + conference.activeSite.title
     case .recording: return automatic ? autoLabel : (screenPlan == nil ? "Идёт запись" : "Запись экрана")
     case .paused: return "Запись приостановлена"
     case .saving: return "Сохраняем запись…"
@@ -393,7 +387,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
     NSApp.activate(ignoringOtherApps: true)
     return p.runModal() == .OK ? p.url : nil
   }
-  var autoEnabled: Bool { meetingContext ? conference.options.automatic : automatic }
+  var autoEnabled: Bool { meetingContext ? conference.automatic : automatic }
 
   var speechEnabled: Bool { automatic || speechSuspended }
   @Published private var speechTriggers = Set<Int>()
@@ -447,7 +441,7 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
 
   var meetingOffer: String? {
     guard capturing, !automatic, !meetingRecording, !asking, pendingAutoStop == nil,
-      conference.connected, conference.options.available, conference.options.automatic,
+      conference.connected, conference.anyAvailable, conference.automatic,
       !conference.skipAutoStart else { return nil }
     return conference.room
   }
@@ -790,9 +784,9 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
       pendingSaves += 1
       Task {
         do {
-          if let file = try await clip.save(keepSource: true) {
-            recordings.add(file, select: false)
-            await attachLive(clip.folder, to: file)
+          let stage = try ProjectStage(in: clip.directory, id: UUID(uuidString: clip.folder.lastPathComponent) ?? UUID())
+          if let file = try await clip.save(keepSource: true, into: stage.media) {
+            try await finishProject(stage, file: file, recovery: clip.folder, follow: false)
           } else {
             live.discard(clip.folder)
             rejected += 1
@@ -905,29 +899,25 @@ enum Phase { case idle, preparing, recording, paused, saving, ready, running, co
       do {
         let videoOK = await conference.finalizeVideo(in: job.folder)
         let screenOK = try await screenExports.removeValue(forKey: job.id)?.waitForFiles() ?? true
-        let file = try await Export(folder: job.folder, destination: job.destination).save { [weak self] value in
+        let destination = try job.destination.resolve()
+        let stage = try ProjectStage(in: destination.deletingLastPathComponent(), id: UUID(uuidString: job.id) ?? UUID())
+        let file = try await Export(folder: job.folder, destination: .chosen(stage.media.appendingPathComponent(destination.lastPathComponent))).save { [weak self] value in
           Task { @MainActor in
             if self?.exports.first?.id == job.id { self?.exportPercent = value }
           }
         }
         let follow = phase == .idle && exports.count == 1 && !recordings.multi && !recordings.search
           && !showingSettings && !transcription.showing && recordings.movieEditor == nil
-          && transcription.launch == nil && transcription.activeReview == nil && transcription.reply == nil
+          && transcription.reply == nil
           && recordings.editing == nil && recordings.playing == nil
-        let videos = (try? Export.videoFiles(in: job.folder)) ?? []
         if FileManager.default.fileExists(atPath: job.folder.appendingPathComponent(Export.screenFile).path) {
-          var ready: URL?
-          do { ready = try await ScreenMovie.publish(file) }
+          do { _ = try await ScreenMovie.publish(file) }
           catch { problem = "Исходники сохранены. Соберите MP4 в монтаже. " + error.localizedDescription }
-          recordings.noteMeeting(for: file, videos: videos, ready: ready)
-        } else if FileManager.default.fileExists(atPath: job.folder.appendingPathComponent(Export.journalFile).path) {
-          recordings.noteMeeting(for: file, videos: videos)
         }
         if !videoOK || !screenOK {
           problem = "Аудиозапись сохранена. Часть видео не удалось записать. Проверьте файлы рядом с аудио."
         }
-        recordings.add(file, select: follow)
-        await attachLive(job.folder, to: file)
+        try await finishProject(stage, file: file, recovery: job.folder, follow: follow)
         if follow && !transcription.locked { showRecordings?() }
       } catch {
         if quitAfterSave { quitAfterSave = false; reset() }

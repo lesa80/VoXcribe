@@ -3,10 +3,15 @@ const manifest=chrome.runtime.getManifest()
 const page=new URL(manifest.host_permissions[0])
 const server=new URL(manifest.content_scripts[0].matches[0])
 const site=page.host+'|'+server.host
-function accepts(sender) {
+const tele='https://telemost.yandex.ru'
+const hasTele=manifest.host_permissions.includes(tele+'/*')
+function provider(sender) {
   try {
-    return sender?.origin===server.origin && new URL(sender.url).origin===server.origin &&
-      new URL(sender.tab.url).origin===page.origin
+    const origin=new URL(sender.url).origin
+    if (sender.origin!==origin) return
+    const outer=new URL(sender.tab.url).origin
+    if (hasTele && origin===tele && outer===tele) return {site:'telemost.yandex.ru|telemost.yandex.ru',origin:tele}
+    if (origin===server.origin && outer===page.origin) return {site,origin:outer}
   } catch { return false }
 }
 let link, current, last, retryAt=0, serial=0
@@ -28,7 +33,7 @@ function down(p) {
   queue.clear()
   indicator(offline)
 }
-function native(data) {
+function native(data,source=current?.site??site) {
   if (Date.now()<retryAt || queue.size>160) return Promise.resolve(offline)
   if(!link) {
     const p=link=chrome.runtime.connectNative(host)
@@ -43,7 +48,7 @@ function native(data) {
   const n=++serial, p=link
   return new Promise(resolve=>{
     queue.set(n,resolve)
-    try{ p.postMessage({...data,n,version:manifest.version,site}) }
+    try{ p.postMessage({...data,n,version:manifest.version,site:source,telemostEnabled:hasTele}) }
     catch {down(p)}
   })
 }
@@ -70,14 +75,15 @@ async function finish(c) {
   if (current!==c) return
   stopTab(c)
   current=null
-  const reply=await native({type:'end',meeting:c.meeting})
+  const reply=await native({type:'end',meeting:c.meeting},c.site)
   if (!current) indicator(reply)
 }
 chrome.tabs.onRemoved.addListener(id=>{
   if(current?.tab===id) finish(current)
 })
 chrome.runtime.onConnect.addListener(p=>{
-  if (p.name!=='conference' || !accepts(p.sender)) {p.disconnect();return}
+  const service=provider(p.sender)
+  if (p.name!=='conference' || !service) {p.disconnect();return}
   p.onDisconnect.addListener(()=>{
     // A dropped port is not confirmation of a user leaving the call.
     // The desktop timeout keeps the independent system tap alive.
@@ -91,8 +97,8 @@ chrome.runtime.onConnect.addListener(p=>{
   p.onMessage.addListener(async data=>{
     if(data.type==='room') {
       if (current?.port && current.port!==p && Date.now()-current.seen<7000) return
-      if (current && current.meeting!==data.meeting) finish(current)
-      if (!current) current={port:p,meeting:data.meeting}
+      if (current && (current.meeting!==data.meeting || current.site!==service.site)) finish(current)
+      if (!current) current={...service,port:p,meeting:data.meeting}
       if (current.tab!==p.sender.tab.id) {
         stopTab(current)
         current.token=null
@@ -116,6 +122,7 @@ chrome.runtime.onConnect.addListener(p=>{
       else if(data.type==='video') p.postMessage({videoAck:true})
       else {
         syncRecording(c,reply)
+        if (data.type==='room' && reply.armed===false && !reply.token) current=null
         if (c.capturing) {
           const session=c.session
           if (data.type==='room') c.tabSize=reply.tabStream===c.tabStream ? reply.tabSize : ''
@@ -177,7 +184,7 @@ async function startTab(c,invoked) {
     // Auto-start always targets the joined room, never the currently focused page.
     const tab=invoked ? (await chrome.tabs.query({active:true,lastFocusedWindow:true}))[0]
       : await chrome.tabs.get(c.tab)
-    if (tab?.id!==c.tab || new URL(tab.url).origin!==page.origin || c.session!==session) throw Error()
+    if (tab?.id!==c.tab || new URL(tab.url).origin!==c.origin || c.session!==session) throw Error()
     issue='access'
     const streamId=await chrome.tabCapture.getMediaStreamId({targetTabId:c.tab})
     if (c.session!==session) return

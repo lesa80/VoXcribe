@@ -138,3 +138,5 @@ extension View {
     frame(maxWidth: .infinity, alignment: .leading).controlSurface()
   }
 }
+
+typealias ViewState<Value> = SwiftUI.State<Value>

@@ -137,20 +137,26 @@ import SwiftUI
     problem = nil
     var latest: URL?
     let edited = timeline
+    let parent = ProjectFolder.root(for: clip.id)?.deletingLastPathComponent() ?? clip.id.deletingLastPathComponent()
     do {
       if let split {
         for part in split.parts {
+          let stage = try ProjectStage(in: parent)
           let output = try await audio.save(
-            edited, range: part.range, plannedURL: part.url, omitted: omitted,
+            edited, range: part.range, plannedURL: stage.media.appendingPathComponent(part.url.lastPathComponent), omitted: omitted,
             includeMix: includeMix)
-          files.add(output, select: false)
-          latest = output
+          let project = try stage.publish(try await stage.describe(output))
+          files.register(project, select: false)
+          latest = project.audio
         }
       } else {
+        let stage = try ProjectStage(in: parent)
         let output = try await audio.save(
-          edited, range: 0..<edited.count, omitted: omitted, includeMix: includeMix)
-        files.add(output, select: false)
-        latest = output
+          edited, range: 0..<edited.count, plannedURL: stage.media.appendingPathComponent(audio.outputURL("монтаж").lastPathComponent),
+          omitted: omitted, includeMix: includeMix)
+        let project = try stage.publish(try await stage.describe(output))
+        files.register(project, select: false)
+        latest = project.audio
       }
       history.removeAll()
       files.editing = nil

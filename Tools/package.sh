@@ -13,8 +13,6 @@ mkdir -p "$app/Contents/MacOS" "$r"
 cp "$1" "$app/Contents/MacOS/VoXcribe"
 cp Info.plist "$app/Contents/"
 cp LICENSE "$r/VoXcribe-LICENSE"
-cp Vendor/MarkdownUI/LICENSE "$r/MarkdownUI-LICENSE"
-cp .build/checkouts/swift-cmark/COPYING "$r/swift-cmark-LICENSE"
 cp Branding/VoXcribe.icns "$r/"
 mkdir -p "$app/Contents/Helpers"
 swiftc -O -target arm64-apple-macos14.2 Browser/VoXcribeBridge.swift -o "$app/Contents/Helpers/VoXcribeBridge"
@@ -25,10 +23,8 @@ codesign --force --sign - "$app/Contents/Helpers/VoXcribeBridge"
 cp -R Browser/Chrome "$r/VoXcribe Connect"
 cp Tools/models.json Tools/local-sign.sh Tools/update.sh "$r/"
 cp Tools/{Silero,FluidAudio}-LICENSE "$r/"
-cp Tools/Whisper-LICENSE "$r/"
-cp .build/checkouts/argmax-oss-swift/LICENSE "$r/WhisperKit-LICENSE"
-cp -R .build/checkouts/argmax-oss-swift/NOTICES "$r/"
-if find "$app" \( -name '*.mlmodel*' -o -name '*.bin' -o -name 'tokenizer*.json' -o -name 'tokens.json' \) -print -quit | grep -q .; then
+cp .build/tinyasr/LICENSE "$r/TinyASR-LICENSE"
+if find "$app" \( -name '*.mlmodel*' -o -name '*.tzf*' -o -name '*.onnx*' -o -name '*.bin' -o -name 'tokenizer*.json' -o -name 'tokens.json' \) -print -quit | grep -q .; then
   echo "Unexpected model data in release" >&2
   exit 1
 fi

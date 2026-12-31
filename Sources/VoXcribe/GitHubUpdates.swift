@@ -148,15 +148,15 @@ extension Session {
     if capturing || busy || pendingSaves > 0 || pendingAutoStop != nil || meetingRecording {
       return waiting ? "Перед обновлением отключите ожидание речи." : "Завершите запись и дождитесь её сохранения."
     }
-    if transcription.importing != nil || !exports.isEmpty || recordings.exporting || recordings.deleting || recordings.merging ||
+    if transcription.importing != nil || !exports.isEmpty || recordings.exporting || recordings.deleting || recordings.migrating || recordings.merging ||
         recordings.movieJob.busy || recordings.editing?.saving == true {
       return "Дождитесь завершения работы с файлами."
     }
     if transcription.download != nil || transcription.hasBackgroundWork || transcription.phase == .preparing ||
-        transcription.phase == .running || transcription.languageWork?.task != nil {
+        transcription.phase == .running {
       return "Дождитесь завершения загрузки моделей и обработки записей."
     }
-    if transcription.hasUnsavedEdits || settingsEdits?.unsaved == true {
+    if transcription.hasUnsavedEdits {
       return "Сохраните изменения в транскрипции или настройках перед обновлением."
     }
     if recordings.editing != nil || recordings.movieEditor != nil {

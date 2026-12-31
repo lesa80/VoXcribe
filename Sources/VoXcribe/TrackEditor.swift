@@ -100,7 +100,7 @@ struct TrackEditor: View {
           }
           if let mix = editor.includeMix {
             Divider()
-            Toggle("Микс Jitsi", isOn: Binding(get: { mix }, set: { editor.includeMix = $0 }))
+            Toggle("Микс встречи", isOn: Binding(get: { mix }, set: { editor.includeMix = $0 }))
           }
         } label: {
           if tight { Image(systemName: "checklist") }

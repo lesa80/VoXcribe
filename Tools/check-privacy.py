@@ -40,6 +40,7 @@ readme_images = {
         "15031a01decdebdeec54e4c98b776e79fd77200f473430bd26f87c444e518a91",
     },
     "images/audio.png": {
+        "1f951858ddbef68baa7b1d4ec8ba89f11a84e3c70d6bacac4501973c4e6655da",
         "c91d678433301a7237a11e5c8da52c4793eccb291f211ae6c122d6dcc87d4951",
     },
     "images/video.png": {
@@ -61,6 +62,7 @@ readme_images = {
         "6117c0732b1f72aa4b777e222b1172765adc09927bda36eed9ed9abd4d7cac9d",
     },
     "images/workspace.png": {
+        "892479388aaf9cdecac996d6fa49d825a58394db7095f937f960b517afc69ebb",
         "a0346be967567987b5d1b1fc8823b1fb283048cb7958f807b86c201ab0f79b33",
         "bc35f3b69ab27b36874c618ba90d24d971fcaf0e85fc8495ca0136d8c88a3271",
         "4353c509d8a9d417fb0c953fbe7639fa3fdc7c22a8110761611c7a685f676a34",

@@ -1,6 +1,8 @@
 (() => {
   const emit = value => window.postMessage({voxOut:1, ...value}, location.origin)
   let room, meeting, ctx, ready, active = '', own = false, until = 0, clock, lastScan = 0
+  const telemost=location.origin==='https://telemost.yandex.ru' && window.VoXcribeTelemost
+  if (telemost) delete window.VoXcribeTelemost
   const createVideo=window.VoXcribeVideo
   let video, videoConfig, speaker
   const videoErrors=new Set()
@@ -65,12 +67,12 @@
     if (!ac || ac !== ctx || generation !== active || nodes.has(person.id) || track.readyState !== 'live') return
     const copy = track.clone()
     let source, out
-    const node = {copy,track,seq:0}
+    const node = {copy,track,seq:0,person}
     try {
       source = ac.createMediaStreamSource(new MediaStream([copy]))
       function send(frame, pcm) {
         if (nodes.get(person.id)!==node || performance.now()>until || !track.enabled || track.muted ||
-            track.readyState!=='live' || person.jitsi.isMuted() ||
+            track.readyState!=='live' || node.person.jitsi.isMuted() ||
             (!person.local && person.jitsi.getParticipantId()!==person.owner)) return
         const now = performance.timeOrigin + performance.now()
         // Resync on browser sleep. Never timestamp packets by native delivery order.
@@ -127,10 +129,10 @@
   }
   function scan() {
     if (active && performance.now()>until) stop()
-    const r = window.APP?.conference?._room
+    const r = telemost ? telemost() : window.APP?.conference?._room
     if (room && room!==r) leave()
     if (!r?.isJoined?.()) { if (room) leave(); return }
-    if (!room) {room=r; meeting=crypto.randomUUID();watch(r)}
+    if (!room) {room=r; meeting=crypto.randomUUID();if (!telemost) watch(r)}
     const people = [], tracks = new Map(), sources=[]
     const wants=kind=>videoConfig?.sources.includes(kind)
     const participants=read(()=>window.APP.store.getState()['features/base/participants'])
@@ -144,7 +146,7 @@
         const track=read(()=>t.getTrack())
         if (track?.readyState!=='live' || !track.enabled || track.muted || read(()=>t.isMuted())!==false) continue
         const type=read(()=>t.getVideoType()) || t.videoType
-        const source={track,jitsi:t,id,valid}
+        const source={track,jitsi:t,id,valid,splitOnGap:!!telemost}
         if (type==='desktop' || type==='desktop_high_fps' || type==='screen') {
           if (wants('screen')) sources.push({...source,kind:'screen'})
         } else if (type==='camera') {
@@ -165,17 +167,24 @@
       if (active && track && !muted && (!local || own))
         tracks.set(id,{id,owner,local,jitsi,track})
     }
-    add('self',label(read(()=>r.getLocalDisplayName()))||'Вы',
-      r.getLocalTracks?.()||[r.getLocalAudioTrack?.()],true,read(()=>r.getRole()))
-    for (const p of r.getParticipants()) {
-      if (p.isHidden?.() || !p.getId()) continue
-      add(p.getId(),p.getDisplayName(),p.getTracks(),false,read(()=>p.getRole()))
+    if (telemost) r.enumerate(add)
+    else {
+      add('self',label(read(()=>r.getLocalDisplayName()))||'Вы',
+        r.getLocalTracks?.()||[r.getLocalAudioTrack?.()],true,read(()=>r.getRole()))
+      for (const p of r.getParticipants()) {
+        if (p.isHidden?.() || !p.getId()) continue
+        add(p.getId(),p.getDisplayName(),p.getTracks(),false,read(()=>p.getRole()))
+      }
     }
-    for (const [id,node] of nodes) if (node.track!==tracks.get(id)?.track) disconnect(id)
+    for (const [id,node] of nodes) {
+      const next=tracks.get(id)
+      if (node.track!==next?.track) disconnect(id)
+      else if (telemost) node.person=next
+    }
     if (video) {
       try {video.sync(sources,videoConfig)} catch {videoErrors.add('video')}
     }
-    emit({type:'room',meeting,metadata:metadata(r),people,backend,videoIssue:[...videoErrors].join(','),issue:fault || (ctx?.state==='suspended'?'suspended':'')})
+    emit({type:'room',meeting,metadata:telemost ? {} : metadata(r),people,backend,videoIssue:[...videoErrors].join(','),issue:fault || (ctx?.state==='suspended'?'suspended':'')})
     if (ctx) {
       if (ctx.state==='suspended') ctx.resume().catch(()=>{})
       for (const p of tracks.values()) if (!nodes.has(p.id)) attach(p,p.track).catch(()=>{fault='audio'})

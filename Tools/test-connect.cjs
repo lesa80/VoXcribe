@@ -4,6 +4,7 @@ const { chromium }=require('playwright-core')
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict')
 
 const fixture=process.env.VX_FIXTURE
+const telemost=process.env.VX_TELEMOST==='1'
 const testTab=!!fixture && process.env.VX_TEST_TAB==='1'
 const folder=fixture?path.join(fixture,'Connect/VoXcribe Connect'):path.resolve(__dirname,'../Browser/Chrome')
 const id=require('crypto').createHash('sha256').update(Buffer.from(require(folder+'/manifest.json').key,'base64')).digest('hex').slice(0,32).replace(/./g,x=>String.fromCharCode(97+parseInt(x,16)))
@@ -20,6 +21,8 @@ process.stdin.on('data',chunk=>{
   while(pending.length>=4 && pending.length>=4+pending.readUInt32LE()){
     const n=pending.readUInt32LE()
     const d=JSON.parse(pending.subarray(4,4+n));pending=pending.subarray(4+n)
+    if (d.telemostEnabled && d.type!=='status' && d.site!=='telemost.yandex.ru|telemost.yandex.ru') throw Error('Wrong provider')
+    if (d.type==='video') fs.appendFileSync(log,JSON.stringify(['video',d.kind,d.id,!!d.done])+'\n')
     if (d.type==='pcm'){
       const bytes=Buffer.from(d.pcm,'base64')
       const x=new Int16Array(bytes.buffer,bytes.byteOffset,bytes.byteLength/2)
@@ -28,7 +31,7 @@ process.stdin.on('data',chunk=>{
       fs.appendFileSync(log,JSON.stringify([d.id,Math.round(crosses*48000/x.length),d.time])+'\n')
     } else if (d.type==='room') fs.appendFileSync(log,JSON.stringify(['roster',d.people.map(p=>p.name),d.backend])+'\n')
     else if(d.type==='end') fs.appendFileSync(log,'["end"]\n')
-    const data=Buffer.from(JSON.stringify({n:d.n,state:'recording',own:true,token:'test',meeting:true}))
+    const data=Buffer.from(JSON.stringify({n:d.n,state:'recording',own:true,token:'test',meeting:true,video:d.telemostEnabled?{sources:['screen','cameras','mine'],fps:10,quality:720}:undefined}))
     const header=Buffer.alloc(4)
     header.writeUInt32LE(data.length)
     process.stdout.write(Buffer.concat([header,data]))
@@ -39,12 +42,22 @@ const name='app.voxcribe.connect'
 fs.writeFileSync(root+'/NativeMessagingHosts/'+name+'.json',JSON.stringify({name,description:'Test',type:'stdio',path:helper,allowed_origins:['chrome-extension://'+id+'/']}))
 if(fixture)fs.copyFileSync(path.join(fixture,'NativeMessagingHosts',name+'.json'),path.join(root,'NativeMessagingHosts',name+'.json'))
 async function run(){
-  const unpacked=fixture?path.join(root,'unpacked'):folder
+  const unpacked=fixture||telemost?path.join(root,'unpacked'):folder
   const args=['--disable-extensions-except='+unpacked,'--load-extension='+unpacked,'--autoplay-policy=no-user-gesture-required','--mute-audio']
   // Test permission is confined to this fresh Chromium profile and synthetic meeting.
   if(testTab) args.push('--allowlisted-extension-id='+id)
   const manifest=require(folder+'/manifest.json')
-  if (fixture) {
+  if (telemost && !fixture) {
+    fs.cpSync(folder,unpacked,{recursive:true})
+    const matches=['https://telemost.yandex.ru/*']
+    manifest.host_permissions=matches
+    for(const entry of [...manifest.content_scripts,...manifest.web_accessible_resources]) {
+      entry.matches=matches
+      if(entry.world==='MAIN') entry.js=['video.js','telemost.js','adapter.js']
+    }
+    fs.writeFileSync(unpacked+'/manifest.json',JSON.stringify(manifest))
+  }
+  if (fixture && !telemost) {
     // Simulate a reload-capable worker with a lower version. Hold the initial
     // probe until its unpacked directory has been upgraded by the fixture.
     fs.cpSync(folder,unpacked,{recursive:true})
@@ -53,9 +66,10 @@ async function run(){
     fs.writeFileSync(unpacked+'/worker.js',worker.replace('async function probe() {',
       'async function probe() { if(!globalThis.probeReady) return;'))
   }
+  if (fixture && telemost) fs.cpSync(folder,unpacked,{recursive:true})
   const context=await chromium.launchPersistentContext(root,{channel:'chromium',headless:true,args})
   try {
-    if (fixture) {
+    if (fixture && !telemost) {
       const old=context.serviceWorkers()[0] || await context.waitForEvent('serviceworker')
       assert.equal(await old.evaluate(()=>chrome.runtime.getManifest().version),'1.5.0')
       // Chromium accepts --load-extension on startup but requires developer
@@ -80,10 +94,88 @@ async function run(){
     await context.route('**/*',route=>{
       const url=new URL(route.request().url())
       if(url.protocol==='chrome-extension:') return route.continue()
+      if(telemost && url.host==='telemost.yandex.ru') return route.fulfill({contentType:'text/html',
+        body:url.pathname==='/test' ? '<iframe src="/room"></iframe>' : '<body>Test</body>'})
       if(pageHost!==server && url.host===pageHost)return route.fulfill({contentType:'text/html',body:'<iframe allow="autoplay" src="https://'+server+'/room"></iframe>'})
       if(url.host===server)return route.fulfill({contentType:'text/html',body:'<body>Test</body>'})
       return route.abort()
     })
+    if (telemost) {
+      await page.goto('https://telemost.yandex.ru/test')
+      const frame=page.frames().find(f=>new URL(f.url()).pathname==='/room')
+      const rows=()=>fs.existsSync(root+'/meter') ? fs.readFileSync(root+'/meter','utf8').trim().split('\n').filter(Boolean).map(x=>JSON.parse(x)) : []
+      await frame.evaluate(()=>{
+        // Exercise the real content scripts, worklet, encoder and worker.
+        // Only the WebRTC endpoints and meeting DOM are synthetic.
+        const pc=new RTCPeerConnection()
+        const ctx=new AudioContext()
+        function tone(hz) {
+          const osc=ctx.createOscillator(), dst=ctx.createMediaStreamDestination()
+          osc.frequency.value=hz
+          osc.connect(dst)
+          osc.start()
+          return dst.stream.getAudioTracks()[0]
+        }
+        function video() {
+          const c=document.createElement('canvas'), g=c.getContext('2d')
+          c.width=320;c.height=240
+          setInterval(()=>{if(window.stall) return;g.fillStyle='hsl('+(Date.now()%360)+' 60% 50%)';g.fillRect(0,0,320,240)},70)
+          return c.captureStream(12).getVideoTracks()[0]
+        }
+        const rx=[tone(440),tone(880),video(),video()]
+        const tx=[tone(220),video()]
+        Object.defineProperty(pc,'connectionState',{value:'connected'})
+        pc.getReceivers=()=>rx.map(track=>({track}))
+        pc.getSenders=()=>tx.map(track=>({track}))
+        window.fixturePC=pc
+        document.body.innerHTML='<button data-testid="mute-audio" title="Выключить микрофон"></button>'
+        rx.forEach((track,i)=>{
+          const tile=document.createElement('div')
+          tile.className=i===3?'itemDisplay_test':'itemDevices_test'
+          tile.textContent='Test '+i
+          const el=document.createElement(track.kind)
+          el.srcObject=new MediaStream([track])
+          el.autoplay=el.muted=true
+          tile.append(el)
+          document.body.append(tile)
+        })
+      })
+      await page.waitForTimeout(900)
+      assert.equal(rows().length,0)
+      await frame.evaluate(()=>{document.body.append(Object.assign(document.createElement('button'),{title:'Выйти из встречи'}))})
+      await page.waitForTimeout(3500)
+      if(!fixture) {
+        const all=rows()
+        for(const [key,hz] of [['self',220],['r-voice-1',440],['r-voice-2',880]]) {
+          assert(all.filter(x=>x[0]===key && Math.abs(x[1]-hz)<30).length>10,key)
+        }
+        for(const kind of ['cameras','screen','mine']) assert(all.some(x=>x[0]==='video' && x[1]===kind && !x[3]),kind)
+      }
+      await frame.evaluate(()=>{
+        document.querySelector('button').title='Включить микрофон'
+        document.querySelector('.itemDisplay_test').remove()
+      })
+      const from=rows().length
+      await page.waitForTimeout(900)
+      if(!fixture) assert(rows().slice(from).some(x=>x[0]==='video' && x[1]==='screen' && x[3]))
+      const muted=rows().length
+      await page.waitForTimeout(700)
+      if(!fixture) assert(!rows().slice(muted).some(x=>x[0]==='self'))
+      if(!fixture) assert(rows().slice(muted).some(x=>x[0]==='r-voice-2'))
+      await frame.evaluate(()=>{window.stall=true})
+      await page.waitForTimeout(3100)
+      if(!fixture) assert(rows().slice(muted).some(x=>x[0]==='video' && x[1]==='cameras' && x[3]))
+      const gap=rows().length
+      await frame.evaluate(()=>{window.stall=false})
+      await page.waitForTimeout(1550)
+      if(!fixture) assert(rows().slice(gap).some(x=>x[0]==='video' && x[1]==='cameras' && !x[3]))
+      await frame.evaluate(()=>document.querySelector('button:last-child').remove())
+      await page.waitForTimeout(950)
+      if(fixture) return
+      assert(rows().some(x=>x[0]==='end'))
+      console.log('PASS Telemost prejoin, three independent voices, mute, local/remote cameras, screen removal, frame gaps, resume and exit')
+      return
+    }
     let popup
     if(fixture) {
       popup=await context.newPage()

@@ -42,23 +42,14 @@ extension ClosedRange where Bound == CGFloat {
   }
 }
 
-enum ProjectSection: String, CaseIterable, Identifiable {
+enum ProjectSection: String, CaseIterable {
   case chat = "Транскрипция", audio = "Аудио", video = "Видео"
-  case transcript = "Оригинальная", normalized = "Нормализованная", documents = "Документы"
-  static func resolve(_ selected: Self?, in available: [Self]) -> Self {
-    if let selected, available.contains(selected) { return selected }
-    return available.contains(.chat) ? .chat : .audio
-  }
 
-  var id: Self { self }
   var symbol: String {
     switch self {
     case .chat: "bubble.left.and.bubble.right"
     case .audio: "waveform"
     case .video: "video"
-    case .transcript: "text.bubble"
-    case .normalized: "sparkles"
-    case .documents: "doc.on.doc"
     }
   }
 }

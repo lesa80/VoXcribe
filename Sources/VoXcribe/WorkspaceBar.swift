@@ -12,7 +12,6 @@ struct WorkspaceBar: View {
     var n = state.exports.count + job.requests.count
     if job.locked { n += 1 }
     if movie.busy || movie.problem != nil || movie.output != nil { n += 1 }
-    if job.languageWork != nil { n += 1 }
     if job.download != nil { n += 1 }
     if files.merging || files.deleting || files.exporting { n += 1 }
     return n
@@ -65,9 +64,6 @@ struct WorkspaceBar: View {
               VStack(alignment: .leading, spacing: 14) {
                 ExportStatus(state: state)
                 MovieStatus(job: movie)
-                if let work = job.languageWork {
-                  LanguageProgress(job: job, work: work, onOpen: { tasks = false })
-                }
                 if job.locked {
                   HStack {
                     Text(job.phase == .running ? "Распознаём речь" : "Сохраните расшифровку")
@@ -79,16 +75,16 @@ struct WorkspaceBar: View {
                     ProgressView(value: min(1, job.progress))
                   }
                 }
-                ForEach(job.requests, id: \.url) { request in
-                  let active = job.backgroundFile == request.url && job.autoClock != nil
+                ForEach(job.requests) { request in
+                  let active = job.requests.first?.id == request.id && job.autoClock != nil
                   VStack(alignment: .leading, spacing: 5) {
                     HStack {
-                      Text(active ? "Распознаём речь" : "В очереди").font(.headline)
+                      Text((active ? "Идёт · " : "В очереди · ") + request.model.title).font(.headline)
                       Spacer()
                       if active {
                         ElapsedTime(time: job.autoClock)
-                        Button("Отменить") { job.cancelBackground() }
                       }
+                      Button("Отменить") { job.cancel(request) }
                       Button("Открыть") { tasks = false; job.open(request.url) }
                         .disabled(job.locked || files.multi)
                     }

@@ -28,7 +28,7 @@ struct ImportReviewSheet: View {
   var body: some View {
     let plans = selected
     let ready = entries.count == review.sources.count && !plans.isEmpty && !plans.contains { $0.tracks.isEmpty }
-    let copies = plans.contains(where: \.needsFolder)
+    let copies = !plans.isEmpty
     let videoOnly = ready && plans.allSatisfy { $0.audio == 0 }
     VStack(alignment: .leading, spacing: 12) {
       HStack {
@@ -79,6 +79,10 @@ struct ImportReviewSheet: View {
       }.frame(minHeight: 0, maxHeight: .infinity)
       Divider()
       if copies {
+        if plans.allSatisfy(\.original) {
+          Text("Для копирования · " + bytesText(plans.reduce(Int64(0)) { $0 + Int64($1.source.size) }))
+            .foregroundStyle(.secondary)
+        } else { Text("Размер результата зависит от выбранных дорожек и сжатия.").foregroundStyle(.secondary) }
         Label((review.folder.path as NSString).abbreviatingWithTildeInPath, systemImage: "folder")
           .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(review.folder.path)
       }
@@ -119,10 +123,10 @@ private struct ImportTrackList: View {
 
   private var outcome: String {
     if plan.tracks.isEmpty { return "Выберите хотя бы одну дорожку." }
-    if plan.original {
-      return plan.copyOriginal ? "В проекте будет копия файла без перекодирования." : "Проект будет использовать исходный файл."
-    }
     if plan.audio == 0 { return "MP4 без звука. Сохраним в папке записей без добавления в проекты." }
+    if plan.original {
+      return "Копия без перекодирования в отдельной папке проекта."
+    }
     if plan.video == 0 { return "Только звук · M4A · дорожек \(plan.audio)" }
     return "MP4 · видео \(plan.video) · звуковых дорожек \(plan.audio)"
   }
@@ -156,10 +160,6 @@ private struct ImportTrackList: View {
         .font(.callout).foregroundStyle(.secondary)
     }
     Divider()
-    if plan.original {
-      Toggle("Скопировать файл в папку записей", isOn: $plan.copyOriginal).toggleStyle(.checkbox)
-        .fixedSize(horizontal: false, vertical: true)
-    }
     Label(outcome, systemImage: plan.tracks.isEmpty ? "exclamationmark.circle" : "arrow.right")
       .foregroundStyle(plan.tracks.isEmpty ? Color.orange : Color.secondary)
       .fixedSize(horizontal: false, vertical: true)

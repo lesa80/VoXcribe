@@ -4,7 +4,7 @@
 
 ## Сборка
 
-Для разработки нужны Mac с Apple Silicon, Python 3.9 или новее, SwiftPM и macOS SDK 26 или новее. Минимальная версия запуска в [Info.plist](../Info.plist) и [Package.swift](../Package.swift) — macOS 14.2. Первая сборка загружает Swift-зависимости, зафиксированные в [Package.resolved](../Package.resolved).
+Для разработки нужны Mac с Apple Silicon, Python 3.9 или новее, SwiftPM и macOS SDK 26 или новее. Минимальная версия запуска в [Info.plist](../Info.plist) и [Package.swift](../Package.swift) — macOS 14.2. Для сборки TinyASR нужен Rust с Cargo (edition 2024). [Скрипт](../Tools/build-tinyasr.sh) загружает исходники закреплённой ревизии в `.build/tinyasr` и собирает статическую библиотеку без весов. Перед прямым вызовом `swift build` выполните `bash Tools/build-tinyasr.sh`. В `bash build.sh` этот шаг включён.
 
 Выполните из корня репозитория
 
@@ -75,7 +75,7 @@ git diff --cached --check
 
 ### Полный прогон
 
-Нужны macOS на Apple Silicon, Swift с macOS SDK, Python 3.9 или новее, голос Milena, Node.js, playwright-core и Chromium. Для полного покрытия установите все четыре модели в настройках. Тесты пропускают недоступные движки. Первый запуск SwiftPM может загрузить зависимости. Для подготовки изолированной установки Playwright один раз выполните
+Нужны macOS на Apple Silicon, Swift с macOS SDK, Python 3.9 или новее, голос Milena, Node.js, playwright-core и Chromium. Для полного покрытия установите GigaAM-v4, TinyASR и Silero VAD в настройках. Тесты пропускают недоступные движки. Для подготовки изолированной установки Playwright один раз выполните
 
 ```sh
 npm install --prefix "$HOME/Library/Caches/VoXcribeTests" playwright-core@1.58.2

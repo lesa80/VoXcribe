@@ -38,7 +38,7 @@ struct AudioClip {
   let started: Date
   let directory: URL
   var verifier: SpeechVerifier?
-  func save(keepSource: Bool = false) async throws -> URL? {
+  func save(keepSource: Bool = false, into target: URL? = nil) async throws -> URL? {
     if let verifier, try await !verifier.verify(folder) {
       // This UUID directory belongs only to this automatic recording.
       guard UUID(uuidString: folder.lastPathComponent) != nil else {
@@ -48,7 +48,7 @@ struct AudioClip {
       return nil
     }
     let file = try await Export(
-      folder: folder, destination: .automatic(started, directory: directory)
+      folder: folder, destination: .automatic(started, directory: target ?? directory)
     ).save()
     if !keepSource { try? FileManager.default.removeItem(at: folder) }
     return file

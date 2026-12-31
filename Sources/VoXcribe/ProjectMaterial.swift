@@ -6,25 +6,24 @@ struct ProjectMaterial: Identifiable {
   var description: String { id.rawValue + " · " + detail }
   var color: Color {
     switch id {
-    case .audio, .transcript: .blue
+    case .audio: .blue
     case .chat: .cyan
-    case .video, .normalized: .purple
-    case .documents: .orange
+    case .video: .purple
     }
   }
 }
 
 extension ProjectSummary {
-  func materials(format: String, documents: [URL]) -> [ProjectMaterial] {
-    return [
-      .init(id: .chat, detail: versions.isEmpty && normalized.isEmpty ? "Создать текст" : "Реплики и версии"),
-      .init(id: .transcript, detail: versions.isEmpty ? "Распознать" : "Версий · \(versions.count)"),
-      .init(id: .normalized, detail: !drafts.isEmpty ? "На проверке · \(drafts.count)" :
-        normalized.isEmpty ? "Создать версию" : "Версий · \(normalized.count)"),
-      .init(id: .audio, detail: "\(format) · дорожек \(tracks.count)"),
-      .init(id: .video, detail: videoCount == 0 ? "Нет источников" : "Источников · \(videoCount)"),
-      .init(id: .documents, detail: documents.isEmpty ? "Создать документ" : "Документов · \(documents.count)")
-    ]
+  func materials(format: String) -> [ProjectMaterial] {
+    ProjectSection.allCases.map { section in
+      let detail: String
+      switch section {
+      case .chat: detail = versions.isEmpty ? "Распознать" : "Версий · \(versions.count)"
+      case .audio: detail = "\(format) · дорожек \(tracks.count)"
+      case .video: detail = videoCount == 0 ? "Нет источников" : "Источников · \(videoCount)"
+      }
+      return ProjectMaterial(id: section, detail: detail)
+    }
   }
 }
 
@@ -32,18 +31,15 @@ struct ProjectMaterialRow: View {
   let item: ProjectMaterial
   let selected: Bool
   var body: some View {
-    let child = item.id == .transcript || item.id == .normalized
     HStack(spacing: 9) {
-      if !child {
         Image(systemName: item.id.symbol).font(.title3).foregroundStyle(item.color)
           .frame(width: 32, height: 32).background(item.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-      }
       VStack(alignment: .leading, spacing: 4) {
-        Text(item.id.rawValue).font(.system(size: child ? 13 : 14, weight: .semibold)).lineLimit(2)
+        Text(item.id.rawValue).font(.system(size: 14, weight: .semibold)).lineLimit(2)
         Text(item.detail).font(.callout).foregroundStyle(.secondary).lineLimit(2)
       }
       Spacer(minLength: 0)
-    }.padding(.horizontal, 10).padding(.vertical, child ? 8 : 11)
+    }.padding(.horizontal, 10).padding(.vertical, 11)
       .background(Color.accentColor.opacity(selected ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 11))
       .contentShape(Rectangle())
   }
